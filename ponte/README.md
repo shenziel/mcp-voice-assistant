@@ -51,9 +51,15 @@ A CLI mostra a transcrição, a língua e a resposta, e grava `saida.wav`. Códi
 
 A ponte inteira (Python, `whisper-cli` e `piper`) corre num contentor (decisão de 2026-12-04 em `docs/DECISOES.md`). Todos os ficheiros estão em `ponte/`: `Dockerfile`, `compose.yaml`, `.dockerignore` e `scripts/descarregar_modelos.sh`. O código da ponte é o mesmo; só muda onde os binários estão instalados.
 
-Versões fixadas no `Dockerfile` (`ARG`): whisper.cpp `v1.9.6` (compilado estático, `GGML_NATIVE=OFF`), `piper-tts==1.9.0` em `/opt/piper` (com `onnxruntime==1.32.0`), imagem `python:3.12.16-slim-bookworm`.
+Versões fixadas: whisper.cpp `v1.9.6` (o build verifica o commit `96ec4d98…`; compilado estático, `GGML_NATIVE=OFF`, `whisper-cli --version` mostra `1.9.6`), imagem `python:3.12.16-slim-bookworm` fixada por digest, e todos os pacotes Python (incluindo os transitivos) com versão exata e hash: `requirements-piper.lock.txt` (venv `/opt/piper`: `piper-tts==1.9.0`, `onnxruntime==1.32.0`, …) e `requirements-dev.lock.txt` (pytest do alvo `dev`). O `.venv` do host continua a usar `requirements-dev.txt`.
 
-Modelos, vozes, `ponte.toml` e `.env` **não** entram na imagem: são montados pelo `compose.yaml` (modelos, vozes e `ponte.toml` só de leitura). Para trocar de voz ou modelo, basta editar `ponte/ponte.toml`, sem rebuild (RF-PON-10, RF-CFG-07). Os segredos chegam só por `env_file` (RF-CFG-08). O contentor corre com um utilizador sem privilégios, sistema de ficheiros só de leitura e `/tmp` em memória.
+Modelos, vozes, `ponte.toml` e `.env` **não** entram na imagem: são montados pelo `compose.yaml` (modelos, vozes e `ponte.toml` só de leitura). Para trocar de voz ou modelo, basta editar `ponte/ponte.toml`, sem rebuild (RF-PON-10, RF-CFG-07). Os segredos chegam só por `env_file` (RF-CFG-08). O contentor corre com um utilizador sem privilégios, sistema de ficheiros só de leitura e `/tmp` em memória. A imagem `base` só leva o código de execução (sem `tests/`, `scripts/` nem `README.md`).
+
+Notas:
+
+- O `env_file` com `required: false` exige Docker Compose ≥ 2.24 (`docker compose version`); versões anteriores rejeitam o `compose.yaml`.
+- O `ponte.toml` é montado como ficheiro único (bind mount de ficheiro). Editores que gravam um ficheiro novo e o renomeiam por cima do original (vim, `sed -i`, muitos IDE) mudam o inode, e um contentor **já a correr** continua a ver a versão antiga até ser reiniciado. Na CLI (`run --rm`) isto não se nota; na Fase 2, com a ponte sempre a correr, reinicia o contentor depois de editar.
+- As variáveis do `.env` (incluindo `OPENCODE_SERVER_PASSWORD`) ficam visíveis em `docker inspect` e em `/proc/<pid>/environ` para quem tiver acesso ao Docker do host (pertencer ao grupo `docker` equivale a ser root).
 
 ### 5.1. Preparar (uma vez)
 
@@ -92,7 +98,7 @@ A resposta fica em `ponte/trabalho/saida.wav`. Os códigos de saída são os da 
 docker compose -f ponte/compose.yaml run --rm testes python3 -m pytest ponte/tests -rs
 ```
 
-A imagem `testes` (alvo `dev`) junta o pytest e o ffmpeg. Com os modelos e as vozes montados, os testes de integração do whisper.cpp e do Piper correm; o do opencode é saltado se o servidor em `OPENCODE_URL` não responder.
+A imagem `testes` (alvo `dev`) junta o pytest e o ffmpeg, em camadas anteriores ao código: mudar código só refaz as últimas camadas. O serviço `testes` monta `ponte/tests/` só de leitura por cima dos testes da imagem, por isso mudar **testes** não exige rebuild; mudar o **código** da ponte exige (`docker compose -f ponte/compose.yaml build testes`). Com os modelos e as vozes montados, os testes de integração do whisper.cpp e do Piper correm; o do opencode é saltado se o servidor em `OPENCODE_URL` não responder.
 
 ### 5.5. Ligação ao opencode (RF-CFG-06)
 

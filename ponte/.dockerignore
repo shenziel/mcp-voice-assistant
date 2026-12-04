@@ -2,12 +2,17 @@
 # (RF-CFG-08; modelos e vozes montados em volume, RF-PON-10).
 .env
 .env.*
+**/.env
+**/.env.*
 !.env.example
+!**/.env.example
 ponte.toml
 modelos/
 vozes/
 trabalho/
 *.wav
+**/*.wav
+**/*.parcial
 
 # Ambiente local e caches
 .venv/

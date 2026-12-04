@@ -19,6 +19,21 @@
 
 set -euo pipefail
 
+for cmd in curl sha256sum; do
+  if ! command -v "${cmd}" >/dev/null 2>&1; then
+    echo "ERRO: falta o comando '${cmd}' (instala-o, p. ex. 'sudo apt install curl coreutils')." >&2
+    exit 1
+  fi
+done
+
+# Ficheiro .parcial em curso: apagado se o script for interrompido (INT/TERM)
+# ou terminar com erro, para não ficarem downloads a meio.
+parcial=""
+limpar() { if [[ -n "${parcial}" ]]; then rm -f "${parcial}"; fi; parcial=""; }
+trap 'limpar' EXIT
+trap 'limpar; trap - INT; kill -INT $$' INT
+trap 'limpar; trap - TERM; kill -TERM $$' TERM
+
 PONTE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 WHISPER_REV="5359861c739e955e79d9a303bcbc70fb988958b1"
@@ -70,6 +85,7 @@ for linha in "${FICHEIROS[@]}"; do
     continue
   fi
   mv "${parcial}" "${destino}"
+  parcial=""
   echo "ok: ${rel}"
 done
 

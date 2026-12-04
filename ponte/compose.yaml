@@ -22,10 +22,10 @@ x-ponte-comum: &comum
   # de criar uma pasta vazia (de root) no lugar do ficheiro.
   volumes:
     # Configuração (RF-CFG-07): trocar motor/voz não exige rebuild (RF-PON-10).
-    - {type: bind, source: ./ponte.toml, target: /app/ponte/ponte.toml, read_only: true, bind: {create_host_path: false}}
-    - {type: bind, source: ./modelos, target: /app/ponte/modelos, read_only: true, bind: {create_host_path: false}}
-    - {type: bind, source: ./vozes, target: /app/ponte/vozes, read_only: true, bind: {create_host_path: false}}
-    - {type: bind, source: ./trabalho, target: /trabalho, bind: {create_host_path: false}}
+    - &vol_config {type: bind, source: ./ponte.toml, target: /app/ponte/ponte.toml, read_only: true, bind: {create_host_path: false}}
+    - &vol_modelos {type: bind, source: ./modelos, target: /app/ponte/modelos, read_only: true, bind: {create_host_path: false}}
+    - &vol_vozes {type: bind, source: ./vozes, target: /app/ponte/vozes, read_only: true, bind: {create_host_path: false}}
+    - &vol_trabalho {type: bind, source: ./trabalho, target: /trabalho, bind: {create_host_path: false}}
   read_only: true
   tmpfs:
     - /tmp
@@ -56,4 +56,12 @@ services:
     # precisa de exec aqui (no serviço ponte fica noexec).
     tmpfs:
       - /tmp:exec,mode=1777
+    # Testes montados só de leitura por cima dos da imagem: mudar um teste não
+    # exige rebuild (mudar código da ponte exige; ver README 5.4).
+    volumes:
+      - *vol_config
+      - *vol_modelos
+      - *vol_vozes
+      - *vol_trabalho
+      - {type: bind, source: ./tests, target: /app/ponte/tests, read_only: true, bind: {create_host_path: false}}
     command: ["python3", "-m", "pytest", "ponte/tests", "-rs"]
