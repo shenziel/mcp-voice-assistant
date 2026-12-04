@@ -1,0 +1,23 @@
+# Nada de segredos, configuração local, modelos nem áudio na imagem
+# (RF-CFG-08; modelos e vozes montados em volume, RF-PON-10).
+.env
+.env.*
+!.env.example
+ponte.toml
+modelos/
+vozes/
+trabalho/
+*.wav
+
+# Ambiente local e caches
+.venv/
+__pycache__/
+**/__pycache__/
+.pytest_cache/
+**/.pytest_cache/
+
+# Ficheiros de build/orquestração (não são precisos dentro da imagem)
+Dockerfile
+compose.yaml
+.dockerignore
+.gitignore

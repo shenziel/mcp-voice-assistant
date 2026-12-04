@@ -31,7 +31,7 @@ O ESP32 só grava, envia, toca e mostra o estado. A ponte coordena tudo. O openc
 - Ferramentas MCP de ação só correm com confirmação por botão; leituras não pedem confirmação.
 - A placa encontra a ponte por mDNS (`ponte.local`) e, se falhar, usa o endereço guardado na NVS.
 - STT e TTS locais (whisper.cpp e Piper), atrás de uma interface substituível por configuração.
-- Instalação nativa durante o desenvolvimento; Docker Compose mais tarde.
+- A ponte corre num contentor Docker (Compose), com whisper.cpp e Piper dentro da imagem e modelos/vozes num volume; o `opencode serve` corre nativo noutro computador Linux da rede, acedido por `OPENCODE_URL` (decisão de 2026-12-04, substitui "instalação nativa; Docker Compose mais tarde").
 - Uso só na rede de casa; acesso remoto (VPN ou nuvem) fica para uma versão posterior.
 - Seis agentes (tutor, arquiteto, firmware, ponte, mcp, revisor) e um workflow automático (`orquestrador` no opencode, `/tarefa` no Claude Code).
 

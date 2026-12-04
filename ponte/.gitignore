@@ -11,3 +11,6 @@ __pycache__/
 modelos/
 vozes/
 *.wav
+
+# Pasta partilhada com o contentor (entrada/saída da CLI em Docker)
+trabalho/

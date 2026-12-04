@@ -46,3 +46,71 @@ python3 -m ponte exemplo_pt.wav saida.wav [--config ponte/ponte.toml]
 ```
 
 A CLI mostra a transcrição, a língua e a resposta, e grava `saida.wav`. Códigos de saída: 0 = ok ou "Não percebi"; 1 = o opencode falhou ou esgotou o tempo (o WAV traz a mensagem de falha); 2 = erro de configuração, de áudio ou de motor.
+
+## 5. Docker
+
+A ponte inteira (Python, `whisper-cli` e `piper`) corre num contentor (decisão de 2026-12-04 em `docs/DECISOES.md`). Todos os ficheiros estão em `ponte/`: `Dockerfile`, `compose.yaml`, `.dockerignore` e `scripts/descarregar_modelos.sh`. O código da ponte é o mesmo; só muda onde os binários estão instalados.
+
+Versões fixadas no `Dockerfile` (`ARG`): whisper.cpp `v1.9.6` (compilado estático, `GGML_NATIVE=OFF`), `piper-tts==1.9.0` em `/opt/piper` (com `onnxruntime==1.32.0`), imagem `python:3.12.16-slim-bookworm`.
+
+Modelos, vozes, `ponte.toml` e `.env` **não** entram na imagem: são montados pelo `compose.yaml` (modelos, vozes e `ponte.toml` só de leitura). Para trocar de voz ou modelo, basta editar `ponte/ponte.toml`, sem rebuild (RF-PON-10, RF-CFG-07). Os segredos chegam só por `env_file` (RF-CFG-08). O contentor corre com um utilizador sem privilégios, sistema de ficheiros só de leitura e `/tmp` em memória.
+
+### 5.1. Preparar (uma vez)
+
+A partir da raiz do repositório:
+
+```bash
+cp ponte/.env.example ponte/.env               # OPENCODE_SERVER_PASSWORD e OPENCODE_URL=http://<ip-do-servidor>:4096
+cp ponte/ponte.toml.example ponte/ponte.toml   # os caminhos modelos/... e vozes/... servem tal como estão
+ponte/scripts/descarregar_modelos.sh           # ~0,6 GB; verifica SHA-256; cria ponte/trabalho/
+```
+
+O script é idempotente (não volta a descarregar o que já tem o checksum certo) e falha se algum SHA-256 não bater. O `compose.yaml` recusa arrancar se faltar `ponte.toml`, `modelos/`, `vozes/` ou `trabalho/` (em vez de o Docker criar pastas vazias com dono root). O `.env` é opcional para o compose, mas sem ele a ponte não tem palavra-passe nem o endereço do opencode.
+
+### 5.2. Build
+
+```bash
+docker compose -f ponte/compose.yaml build
+```
+
+O utilizador do contentor tem UID/GID 1000 por omissão. Se o teu for outro (`id -u`), usa `PONTE_UID=$(id -u) PONTE_GID=$(id -g) docker compose -f ponte/compose.yaml build`, para os ficheiros em `ponte/trabalho/` ficarem com o teu dono.
+
+### 5.3. CLI
+
+O contentor só vê a pasta `ponte/trabalho/` (montada em `/trabalho`):
+
+```bash
+cp exemplo_pt.wav ponte/trabalho/entrada.wav   # 16 kHz, mono, 16 bits
+docker compose -f ponte/compose.yaml run --rm ponte python3 -m ponte /trabalho/entrada.wav /trabalho/saida.wav
+```
+
+A resposta fica em `ponte/trabalho/saida.wav`. Os códigos de saída são os da secção 4.
+
+### 5.4. Testes
+
+```bash
+docker compose -f ponte/compose.yaml run --rm testes python3 -m pytest ponte/tests -rs
+```
+
+A imagem `testes` (alvo `dev`) junta o pytest e o ffmpeg. Com os modelos e as vozes montados, os testes de integração do whisper.cpp e do Piper correm; o do opencode é saltado se o servidor em `OPENCODE_URL` não responder.
+
+### 5.5. Ligação ao opencode (RF-CFG-06)
+
+O `opencode serve` não corre em Docker: fica noutro computador Linux da rede de casa. Nesse computador:
+
+```bash
+export OPENCODE_SERVER_PASSWORD='…'            # a mesma que está no ponte/.env
+opencode serve --hostname 0.0.0.0 --port 4096
+```
+
+Com `--hostname 0.0.0.0` o opencode fica acessível a toda a rede, por isso a firewall dessa máquina só deve aceitar a porta 4096 vinda do computador da ponte (troca `192.168.1.20` pelo IP dele):
+
+```bash
+sudo ufw default deny incoming
+sudo ufw allow OpenSSH                         # só se acederes a essa máquina por SSH
+sudo ufw allow from 192.168.1.20 to any port 4096 proto tcp
+sudo ufw enable
+sudo ufw status numbered
+```
+
+No `ponte/.env`, `OPENCODE_URL=http://<ip-do-servidor>:4096`. Se o opencode não responder, a CLI termina com a mensagem de falha e código 1 depois de `[opencode].tempo_limite` segundos (RF-ERR-04).

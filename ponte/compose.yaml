@@ -1,0 +1,59 @@
+# Ponte de voz em Docker (decisão de 2026-12-04, docs/DECISOES.md).
+# Usar a partir da raiz do repositório:
+#   docker compose -f ponte/compose.yaml build
+#   docker compose -f ponte/compose.yaml run --rm ponte python3 -m ponte /trabalho/entrada.wav /trabalho/saida.wav
+#   docker compose -f ponte/compose.yaml run --rm testes
+# Antes: cp ponte/.env.example ponte/.env ; cp ponte/ponte.toml.example ponte/ponte.toml ;
+#        ponte/scripts/descarregar_modelos.sh  (cria também ponte/trabalho/)
+# UID/GID do utilizador do contentor: PONTE_UID/PONTE_GID (omissão 1000), para
+# os ficheiros em trabalho/ ficarem com o dono certo.
+
+x-ponte-comum: &comum
+  build: &build
+    context: .
+    args:
+      UID: ${PONTE_UID:-1000}
+      GID: ${PONTE_GID:-1000}
+  # Segredos só em tempo de execução, nunca na imagem (RF-CFG-08).
+  env_file:
+    - path: .env
+      required: false
+  # create_host_path: false -> se faltar algum caminho, o compose falha em vez
+  # de criar uma pasta vazia (de root) no lugar do ficheiro.
+  volumes:
+    # Configuração (RF-CFG-07): trocar motor/voz não exige rebuild (RF-PON-10).
+    - {type: bind, source: ./ponte.toml, target: /app/ponte/ponte.toml, read_only: true, bind: {create_host_path: false}}
+    - {type: bind, source: ./modelos, target: /app/ponte/modelos, read_only: true, bind: {create_host_path: false}}
+    - {type: bind, source: ./vozes, target: /app/ponte/vozes, read_only: true, bind: {create_host_path: false}}
+    - {type: bind, source: ./trabalho, target: /trabalho, bind: {create_host_path: false}}
+  read_only: true
+  tmpfs:
+    - /tmp
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+  # Rede bridge por omissão.
+
+services:
+  ponte:
+    <<: *comum
+    build:
+      <<: *build
+      target: base
+    image: ponte-voz:base
+    # Fase 2, WebSocket: descomentar quando a ponte tiver o servidor WebSocket.
+    # ports:
+    #   - "8765:8765"
+
+  testes:
+    <<: *comum
+    build:
+      <<: *build
+      target: dev
+    image: ponte-voz:dev
+    # Os testes criam binários falsos (whisper-cli/piper) em tmp_path: o /tmp
+    # precisa de exec aqui (no serviço ponte fica noexec).
+    tmpfs:
+      - /tmp:exec,mode=1777
+    command: ["python3", "-m", "pytest", "ponte/tests", "-rs"]

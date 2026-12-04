@@ -43,7 +43,7 @@ O workflow nunca faz commit, push nem grava na placa, e para para pedir aprovaç
 - Ferramentas MCP de ação só correm com confirmação por botão; leituras não pedem confirmação.
 - A placa encontra a ponte por mDNS (`ponte.local`) e, se falhar, usa o endereço guardado na NVS.
 - STT e TTS locais (whisper.cpp e Piper), substituíveis por configuração.
-- Instalação nativa durante o desenvolvimento; Docker Compose mais tarde.
+- A ponte corre num contentor Docker (Compose, em `ponte/`), com whisper.cpp e Piper na imagem e modelos/vozes num volume; o `opencode serve` corre nativo noutro computador, acedido por `OPENCODE_URL`.
 - Uso só na rede de casa; acesso remoto fica para uma versão posterior.
 
 ## Regras para todos os agentes

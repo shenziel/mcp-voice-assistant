@@ -123,7 +123,6 @@ Estes pontos ficam registados para versões posteriores e não condicionam o des
 - **Palavra de ativação** em vez de botão.
 - **Sueco** e outras línguas além de português e inglês.
 - **Vários utilizadores** ou reconhecimento de quem fala.
-- **Instalação em Docker Compose** e mudança do servidor para outra máquina.
 - **Ferramentas de casa inteligente** (luzes, tomadas), que seguirão as regras de confirmação de RF-CON-08 a RF-CON-10.
 
 ## Valores propostos a confirmar

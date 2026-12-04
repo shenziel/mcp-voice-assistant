@@ -19,8 +19,12 @@ def _sem_env(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv(v, raising=False)
 
 
-def test_exemplo_carrega_com_valores_esperados() -> None:
-    c = carregar_config(PASTA_PONTE / "ponte.toml.example")
+def test_exemplo_carrega_com_valores_esperados(tmp_path: Path) -> None:
+    # Cópia isolada: carregar_config lê o .env da pasta do ficheiro, e o
+    # ponte/.env real pode ter a palavra-passe preenchida (RF-CFG-08).
+    exemplo = tmp_path / "ponte.toml.example"
+    exemplo.write_bytes((PASTA_PONTE / "ponte.toml.example").read_bytes())
+    c = carregar_config(exemplo)
     assert (c.stt, c.tts) == ("whispercpp", "piper")
     assert c.opencode.tempo_limite == 60
     assert c.opencode.palavra_passe is None
