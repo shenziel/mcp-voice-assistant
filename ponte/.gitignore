@@ -1,0 +1,13 @@
+# Configuração local e segredos (RF-CFG-08)
+ponte.toml
+.env
+
+# Ambiente virtual e caches
+.venv/
+__pycache__/
+.pytest_cache/
+
+# Modelos, vozes e áudio gerado localmente
+modelos/
+vozes/
+*.wav

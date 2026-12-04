@@ -1,0 +1,2 @@
+# A ponte (Fase 0) usa só a biblioteca padrão do Python 3.12:
+# tomllib (configuração), urllib (HTTP do opencode), wave e asyncio.

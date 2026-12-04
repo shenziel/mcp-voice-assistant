@@ -1,0 +1,40 @@
+# Configuração da ponte (RF-CFG-07). Copia para ponte/ponte.toml (ignorado pelo git).
+# Caminhos relativos são resolvidos a partir da pasta deste ficheiro.
+# Segredos NÃO vão aqui: usa ponte/.env (RF-CFG-08).
+
+[motores]
+# Troca de motor só por configuração (RF-PON-10): "whispercpp" | "falso"
+stt = "whispercpp"
+# "piper" | "falso"
+tts = "piper"
+
+[geral]
+# Língua usada quando o STT deteta uma língua que não é pt nem en (RF-PON-03).
+lingua_por_omissao = "pt"
+
+[whispercpp]
+binario = "whisper-cli"
+modelo = "modelos/ggml-small.bin"
+threads = 4
+tempo_limite = 120
+
+[piper]
+binario = "piper"
+tempo_limite = 60
+
+[piper.vozes]
+# Voz por língua (RF-PON-07).
+pt = "vozes/pt_PT-tugão-medium.onnx"
+en = "vozes/en_GB-alba-medium.onnx"
+
+[opencode]
+url = "http://localhost:4096"
+# Segundos até desistir da resposta (RF-ERR-04).
+tempo_limite = 60
+# Agente do opencode a usar (opcional; vazio = agente por omissão).
+agente = ""
+
+[falso]
+# Usado pelos motores "falso" (testes e demonstração sem whisper.cpp/Piper).
+texto = "Que horas são?"
+lingua = "pt"
