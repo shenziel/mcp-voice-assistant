@@ -1,0 +1,8 @@
+# Segredos (RF-CFG-08)
+include/secrets.h
+
+# Ferramentas e resultados de compilação
+.venv/
+.platformio/
+.pio/
+__pycache__/
