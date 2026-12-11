@@ -39,7 +39,11 @@ O git ignora `secrets.h`, por isso ele não vem no clone: cria-o em cada computa
 
 ## Gravar na placa
 
-Se a placa não aparecer, põe-na em modo de download: ligada por USB, mantém o botão de energia premido até o LED verde piscar.
+Usa um cabo USB-C de dados: com um cabo só de carga, a placa não aparece em `lsusb`.
+
+Antes de gravar, põe a placa em modo de download: ligada por USB, mantém o botão de energia premido até o LED verde piscar. O ecrã fica apagado e `lsusb` mostra `303a:1001 Espressif USB JTAG/serial`. Fora deste modo (por exemplo, com o firmware de fábrica UiFlow2, que aparece como `303a:832b`), a porta desaparece a meio e a gravação falha com `could not open port /dev/ttyACM0`.
+
+Depois de gravar, a placa fica parada: carrega uma vez no botão de energia para arrancar o firmware.
 
 **Linux nativo** (com o grupo `dialout`, ver Instalar), dentro de `firmware/`:
 

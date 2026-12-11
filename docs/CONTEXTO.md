@@ -10,7 +10,7 @@ Aprender programação de sistemas embebidos construindo um assistente de voz pa
 
 - **Placa escolhida:** M5StickC Plus2 ou a sucessora **M5StickS3** (ESP32-S3, 8 MB Flash, 8 MB PSRAM, ecrã de 1,14", microfone, altifalante com amplificador, bateria de 250 mAh, porta Grove). A M5StickC Plus2 já saiu de produção e só tem buzzer, por isso a M5StickS3 é a preferida para voz.
 - **Opcional:** sensor ambiental M5Stack ENV IV (SHT40 + BMP280, I²C) para exercícios.
-- A placa já foi comprada (assume-se a M5StickS3); a entrega está por confirmar.
+- A M5StickS3 já chegou e corre o firmware da Fase 1 (desde 2026-12-11).
 
 ## Arquitetura
 
@@ -49,10 +49,10 @@ Requisitos detalhados em `docs/REQUISITOS.md`. Regras para os agentes em `AGENTS
 
 ## Próximo passo
 
-A Fase 0 e a ponte em Docker estão feitas. Segue-se a Fase 1: firmware da placa em `firmware/`, com a lógica testável no computador enquanto a placa não chega. No Claude Code:
+A Fase 0, a ponte em Docker e a Fase 1 estão feitas. A Fase 1 foi testada na placa a 2026-12-11 (ecrã, bateria, Wi-Fi e botões); falta só testar a religação depois de uma queda do Wi-Fi. Segue-se a Fase 2, que começa por criar `docs/PROTOCOLO.md`. No Claude Code:
 
 ```
-/tarefa Fase 1: placa com ecrã (bateria e estado do Wi-Fi), deteção de botões e Wi-Fi com religação automática (RF-DIS-12, RF-ERR-01, RF-CFG-08)
+/tarefa Fase 2: ESP32 ↔ ponte por WebSocket, só texto. Criar primeiro docs/PROTOCOLO.md; depois ponte (servidor WebSocket com token e só rede local) e firmware (descoberta por mDNS ponte.local com alternativa na NVS, ligação com token, "Ponte indisponível" e novas tentativas com intervalos crescentes) (RF-PON-01, RF-CFG-01, RF-CFG-02, RF-CFG-04, RF-CFG-05, RF-CFG-08, RF-ERR-02)
 ```
 
 ## Documentos no Claude
