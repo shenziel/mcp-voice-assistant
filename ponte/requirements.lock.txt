@@ -1,0 +1,16 @@
+# Dependências de execução da ponte na imagem Docker (alvo runtime), todas
+# fixadas (incluindo as transitivas) e com hashes: usar com
+#   pip install --require-hashes --only-binary :all: -r requirements.lock.txt
+# Hashes = SHA-256 publicados pelo PyPI para as wheels CPython 3.12 manylinux
+# x86_64/aarch64 (e a wheel pura py3-none-any, quando existe). Para atualizar:
+# mudar as versões aqui e em requirements.txt e voltar a obter os hashes de
+# https://pypi.org/pypi/<pacote>/<versão>/json (campo digests.sha256).
+ifaddr==0.2.0 \
+    --hash=sha256:085e0305cfe6f16ab12d72e2024030f5d52674afad6911bb1eee207177b8a748
+websockets==17.4 \
+    --hash=sha256:9ae1429ee9e52b139167ed0169757806a27ed7307e942e8c62037a9184e9843b \
+    --hash=sha256:51adfc30f467077293a6695d8149bcef501c0728386f3a491054f835dadb60b2 \
+    --hash=sha256:c6bd2c9781915592b209160d0f017d4c7c82ad53075e6b0c24d2a89299e7f9e9
+zeroconf==0.154.1 \
+    --hash=sha256:ba24a4ea126d683c03fc55289cbd262f5af82ba0643940235ec7950b45b738ae \
+    --hash=sha256:c294a388015f8a36af2b01577aadb25d9be3a817cf48a45f6f32cee742a290a4

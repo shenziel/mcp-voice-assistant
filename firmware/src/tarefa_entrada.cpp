@@ -7,6 +7,8 @@ namespace {
 constexpr uint32_t PERIODO_LEITURA_MS = 10;
 constexpr uint32_t PERIODO_BATERIA_MS = 10000;
 
+QueueHandle_t fila_ponte = nullptr;
+
 void enviar(QueueHandle_t fila, const MensagemEcra& mensagem) {
     // Sem esperar: um ecrã ocupado não pode atrasar a leitura dos botões.
     if (xQueueSend(fila, &mensagem, 0) != pdTRUE) {
@@ -15,8 +17,16 @@ void enviar(QueueHandle_t fila, const MensagemEcra& mensagem) {
 }
 
 void enviarGesto(QueueHandle_t fila, logica::Gesto gesto) {
-    if (gesto != logica::Gesto::Nenhum) {
-        enviar(fila, MensagemEcra::deGesto(gesto));
+    if (gesto == logica::Gesto::Nenhum) {
+        return;
+    }
+    enviar(fila, MensagemEcra::deGesto(gesto));
+    // Eco de teste da Fase 2. Sem esperar: um toque perdido não faz mal.
+    if (gesto == logica::Gesto::SecundarioCurto) {
+        const auto aviso = AvisoPonte::deGesto(gesto);
+        if (xQueueSend(fila_ponte, &aviso, 0) != pdTRUE) {
+            log_w("Fila da ponte cheia: gesto perdido");
+        }
     }
 }
 
@@ -47,6 +57,7 @@ void tarefaEntrada(void* parametro) {
 
 }  // namespace
 
-bool iniciarTarefaEntrada(QueueHandle_t fila_ecra) {
+bool iniciarTarefaEntrada(QueueHandle_t fila_ecra, QueueHandle_t fila_ponte_) {
+    fila_ponte = fila_ponte_;
     return xTaskCreate(tarefaEntrada, "entrada", 4096, fila_ecra, 3, nullptr) == pdPASS;
 }

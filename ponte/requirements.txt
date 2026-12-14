@@ -1,2 +1,8 @@
-# A ponte (Fase 0) usa só a biblioteca padrão do Python 3.12:
-# tomllib (configuração), urllib (HTTP do opencode), wave e asyncio.
+# Dependências de execução da ponte (Python 3.12), com versões fixadas
+# (decisão de 2026-12-11 em docs/DECISOES.md). Na imagem Docker usa-se
+# requirements.lock.txt (as mesmas versões, transitivas incluídas, com hashes).
+# Fase 0: só biblioteca padrão (tomllib, urllib, wave, asyncio).
+# Fase 2: WebSocket (RF-PON-01) e anúncio mDNS (RF-CFG-01).
+websockets==17.4
+zeroconf==0.154.1
+ifaddr==0.2.0

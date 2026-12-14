@@ -1,18 +1,23 @@
 """Configuração da ponte.
 
-Valores (motores, binários, modelos, vozes, URL e tempo limite do opencode)
-vêm de um ficheiro TOML lido com ``tomllib`` (RF-CFG-07). Segredos, como a
-palavra-passe do ``opencode serve``, vêm só de variáveis de ambiente ou de um
-ficheiro ``.env`` ignorado pelo git (RF-CFG-08).
+Valores (motores, binários, modelos, vozes, URL e tempo limite do opencode,
+servidor WebSocket) vêm de um ficheiro TOML lido com ``tomllib`` (RF-CFG-07).
+Segredos, como a palavra-passe do ``opencode serve`` e o ``PONTE_TOKEN``, vêm
+só de variáveis de ambiente ou de um ficheiro ``.env`` ignorado pelo git
+(RF-CFG-08).
 """
 
 from __future__ import annotations
 
 import os
+import re
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
+
+from . import protocolo
+from .rede import REDES_POR_OMISSAO, Rede, analisar_redes
 
 Lingua = Literal["pt", "en"]
 LINGUAS: tuple[Lingua, ...] = ("pt", "en")
@@ -23,6 +28,9 @@ CONFIG_POR_OMISSAO = PASTA_PONTE / "ponte.toml"
 # Variáveis de ambiente lidas pelo próprio `opencode serve` (confirmado no binário v2.3.0).
 VARS_PALAVRA_PASSE = ("OPENCODE_SERVER_PASSWORD", "OPENCODE_PASSWORD")
 VAR_URL = "OPENCODE_URL"
+# Token partilhado pelos dispositivos (RF-CFG-04, PROTOCOLO §4).
+VAR_TOKEN = "PONTE_TOKEN"
+RE_NOME_MDNS = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 
 
 class ErroConfig(Exception):
@@ -59,6 +67,22 @@ class ConfigFalso:
 
 
 @dataclass(frozen=True)
+class ConfigServidor:
+    """Servidor WebSocket e anúncio mDNS (RF-PON-01, RF-CFG-01, RF-CFG-05)."""
+
+    escuta: str = ""  # "" = todas as interfaces (IPv4 e IPv6)
+    porta: int = protocolo.PORTA_POR_OMISSAO
+    caminho: str = protocolo.CAMINHO_POR_OMISSAO
+    redes_permitidas: tuple[Rede, ...] = REDES_POR_OMISSAO
+    max_ligacoes: int = protocolo.MAX_LIGACOES_POR_OMISSAO
+    tempo_ola: float = protocolo.TEMPO_OLA
+    tempo_inativo: float = protocolo.TEMPO_INATIVO
+    anunciar_mdns: bool = True
+    nome_mdns: str = "ponte"  # anunciado como ponte.local.
+    token: str | None = field(default=None, repr=False)  # nunca mostrar
+
+
+@dataclass(frozen=True)
 class Config:
     stt: str = "whispercpp"
     tts: str = "piper"
@@ -67,6 +91,7 @@ class Config:
     piper: ConfigPiper = field(default_factory=ConfigPiper)
     opencode: ConfigOpencode = field(default_factory=ConfigOpencode)
     falso: ConfigFalso = field(default_factory=ConfigFalso)
+    servidor: ConfigServidor = field(default_factory=ConfigServidor)
 
 
 def ler_env(caminho: Path) -> dict[str, str]:
@@ -107,6 +132,90 @@ def _tabela(dados: dict[str, Any], nome: str) -> dict[str, Any]:
     return t
 
 
+def _servidor(s: dict[str, Any], env: dict[str, str]) -> ConfigServidor:
+    escuta = s.get("escuta", "")
+    if not isinstance(escuta, str):
+        raise ErroConfig("[servidor].escuta tem de ser texto ('' = todas as interfaces)")
+
+    porta = s.get("porta", protocolo.PORTA_POR_OMISSAO)
+    if not isinstance(porta, int) or isinstance(porta, bool) or not 1 <= porta <= 65535:
+        raise ErroConfig(f"[servidor].porta inválida: {porta!r}")
+
+    caminho = s.get("caminho", protocolo.CAMINHO_POR_OMISSAO)
+    if not isinstance(caminho, str) or not caminho.startswith("/"):
+        raise ErroConfig(f"[servidor].caminho inválido: {caminho!r} (tem de começar por '/')")
+
+    if "redes_permitidas" in s:
+        valores = s["redes_permitidas"]
+        if not isinstance(valores, list) or not valores:
+            raise ErroConfig("[servidor].redes_permitidas tem de ser uma lista não vazia")
+        try:
+            redes = analisar_redes(valores)
+        except ValueError as e:
+            raise ErroConfig(f"[servidor].redes_permitidas: {e}") from None
+    else:
+        redes = REDES_POR_OMISSAO
+
+    max_ligacoes = s.get("max_ligacoes", protocolo.MAX_LIGACOES_POR_OMISSAO)
+    if not isinstance(max_ligacoes, int) or isinstance(max_ligacoes, bool) or max_ligacoes < 1:
+        raise ErroConfig(f"[servidor].max_ligacoes inválido: {max_ligacoes!r}")
+
+    tempos: dict[str, float] = {}
+    for nome, omissao in (("tempo_ola", protocolo.TEMPO_OLA), ("tempo_inativo", protocolo.TEMPO_INATIVO)):
+        v = s.get(nome, omissao)
+        if not isinstance(v, (int, float)) or isinstance(v, bool) or v <= 0:
+            raise ErroConfig(f"[servidor].{nome} inválido: {v!r}")
+        tempos[nome] = float(v)
+
+    anunciar = s.get("anunciar_mdns", True)
+    if not isinstance(anunciar, bool):
+        raise ErroConfig("[servidor].anunciar_mdns tem de ser true ou false")
+
+    nome_mdns = s.get("nome_mdns", "ponte")
+    if isinstance(nome_mdns, str):
+        nome_mdns = nome_mdns.lower().removesuffix(".").removesuffix(".local")
+    if not isinstance(nome_mdns, str) or not RE_NOME_MDNS.fullmatch(nome_mdns):
+        raise ErroConfig(f"[servidor].nome_mdns inválido: {s.get('nome_mdns')!r} (p. ex. 'ponte')")
+
+    return ConfigServidor(
+        escuta=escuta.strip(),
+        porta=porta,
+        caminho=caminho,
+        redes_permitidas=redes,
+        max_ligacoes=max_ligacoes,
+        tempo_ola=tempos["tempo_ola"],
+        tempo_inativo=tempos["tempo_inativo"],
+        anunciar_mdns=anunciar,
+        nome_mdns=nome_mdns,
+        token=env.get(VAR_TOKEN) or None,
+    )
+
+
+def exigir_token(config: Config | ConfigServidor) -> str:
+    """Devolve o ``PONTE_TOKEN`` ou levanta ``ErroConfig`` (RF-CFG-04, PROTOCOLO §4).
+
+    Só o servidor o exige; a CLI da Fase 0 funciona sem ele. A mensagem de
+    erro nunca inclui o token.
+    """
+    cs = config.servidor if isinstance(config, Config) else config
+    token = cs.token
+    if not token:
+        raise ErroConfig(
+            f"{VAR_TOKEN} em falta: define-o em ponte/.env (gera um com: openssl rand -hex 32)"
+        )
+    if len(token) < protocolo.TOKEN_MIN_CARACTERES:
+        raise ErroConfig(
+            f"{VAR_TOKEN} demasiado curto: tem {len(token)} caracteres, mínimo "
+            f"{protocolo.TOKEN_MIN_CARACTERES} (gera um com: openssl rand -hex 32)"
+        )
+    if len(token) > protocolo.TOKEN_MAX_CARACTERES:
+        raise ErroConfig(
+            f"{VAR_TOKEN} demasiado longo: tem {len(token)} caracteres, máximo "
+            f"{protocolo.TOKEN_MAX_CARACTERES}, o que o firmware guarda (gera um com: openssl rand -hex 32)"
+        )
+    return token
+
+
 def config_de_dict(
     dados: dict[str, Any],
     base: Path,
@@ -125,6 +234,7 @@ def config_de_dict(
     p = _tabela(dados, "piper")
     o = _tabela(dados, "opencode")
     f = _tabela(dados, "falso")
+    srv = _servidor(_tabela(dados, "servidor"), env)
 
     vozes_raw = p.get("vozes", {})
     if not isinstance(vozes_raw, dict):
@@ -163,6 +273,7 @@ def config_de_dict(
                 texto=str(f.get("texto", "Que horas são?")),
                 lingua=_lingua(f.get("lingua", "pt"), "[falso]"),
             ),
+            servidor=srv,
         )
     except (TypeError, ValueError) as e:
         raise ErroConfig(f"valor inválido na configuração: {e}") from e

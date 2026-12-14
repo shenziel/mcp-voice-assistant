@@ -49,10 +49,14 @@ Requisitos detalhados em `docs/REQUISITOS.md`. Regras para os agentes em `AGENTS
 
 ## Próximo passo
 
-A Fase 0, a ponte em Docker e a Fase 1 estão feitas. A Fase 1 foi testada na placa a 2026-12-11 (ecrã, bateria, Wi-Fi e botões); falta só testar a religação depois de uma queda do Wi-Fi. Segue-se a Fase 2, que começa por criar `docs/PROTOCOLO.md`. No Claude Code:
+A Fase 0, a ponte em Docker, a Fase 1 e a Fase 2 estão feitas e testadas na placa.
+
+**Fase 2** (RF-PON-01, RF-CFG-01, RF-CFG-02, RF-CFG-04, RF-CFG-05, RF-CFG-08, RF-ERR-02), testada a 2026-12-14 com a ponte em Docker: ligação com token e eco, `ponte.local` por mDNS, ligação mantida pelos pings, religação em 27 s depois de parar a ponte, recusa 4001 com token errado (nova tentativa 30 s depois, token fora do log) e religação depois de desligar o router (RF-ERR-01). Fica por testar a ligação pelo endereço da NVS sem mDNS (RF-CFG-02). Questão em aberto: o limite de 4 ligações da ponte conta ligações sem token (ver `docs/DECISOES.md`).
+
+Segue-se a **Fase 3: áudio e voz para texto**. Muda `docs/PROTOCOLO.md` (mensagens de gravação e transcrição, tamanho dos blocos de áudio e limite dos frames binários), por isso pede aprovação antes de implementar. No Claude Code:
 
 ```
-/tarefa Fase 2: ESP32 ↔ ponte por WebSocket, só texto. Criar primeiro docs/PROTOCOLO.md; depois ponte (servidor WebSocket com token e só rede local) e firmware (descoberta por mDNS ponte.local com alternativa na NVS, ligação com token, "Ponte indisponível" e novas tentativas com intervalos crescentes) (RF-PON-01, RF-CFG-01, RF-CFG-02, RF-CFG-04, RF-CFG-05, RF-CFG-08, RF-ERR-02)
+/tarefa Fase 3: áudio e voz para texto. Gravar enquanto o botão principal está carregado e enviar à ponte em blocos PCM 16 kHz mono 16 bits pelo WebSocket; duração máxima 30 s e mínima 0,5 s; a ponte junta os blocos, transcreve com whisper.cpp, deteta pt/en e devolve a transcrição ao ecrã; "Não percebi" sem fala; pedido descartado se a ligação cair (RF-DIS-01, RF-DIS-02, RF-DIS-03, RF-DIS-04, RF-DIS-05, RF-DIS-07, RF-PON-02, RF-PON-03, RF-PON-04, RF-PON-05, RF-PON-10, RF-ERR-03)
 ```
 
 ## Documentos no Claude

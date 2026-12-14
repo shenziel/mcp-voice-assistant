@@ -38,3 +38,23 @@ agente = ""
 # Usado pelos motores "falso" (testes e demonstração sem whisper.cpp/Piper).
 texto = "Que horas são?"
 lingua = "pt"
+
+[servidor]
+# Servidor WebSocket da Fase 2 (docs/PROTOCOLO.md, RF-PON-01).
+# Interface de escuta: "" = todas (IPv4 e IPv6); ou um IP concreto.
+escuta = ""
+porta = 8765
+caminho = "/ws"
+# Só estas origens chegam ao WebSocket; as outras recebem HTTP 403 (RF-CFG-05).
+# Ajusta à sub-rede de casa. Sem esta chave, a omissão são todas as redes
+# privadas mais localhost.
+redes_permitidas = ["192.168.1.0/24", "127.0.0.0/8", "::1/128"]
+# Acima disto, HTTP 503 antes do upgrade.
+max_ligacoes = 4
+# Segundos para chegar o "ola" (4004) e sem mensagens até fechar (4006).
+tempo_ola = 5
+tempo_inativo = 45
+# Anúncio mDNS de ponte.local e _ponte-voz._tcp (RF-CFG-01).
+anunciar_mdns = true
+nome_mdns = "ponte"
+# O token (PONTE_TOKEN) NÃO vai aqui: fica em ponte/.env (RF-CFG-04, RF-CFG-08).

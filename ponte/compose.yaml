@@ -1,9 +1,11 @@
 # Ponte de voz em Docker (decisão de 2026-12-04, docs/DECISOES.md).
 # Usar a partir da raiz do repositório:
 #   docker compose -f ponte/compose.yaml build
+#   docker compose -f ponte/compose.yaml up -d ponte       # servidor WebSocket (Fase 2)
 #   docker compose -f ponte/compose.yaml run --rm ponte python3 -m ponte /trabalho/entrada.wav /trabalho/saida.wav
 #   docker compose -f ponte/compose.yaml run --rm testes
-# Antes: cp ponte/.env.example ponte/.env ; cp ponte/ponte.toml.example ponte/ponte.toml ;
+# Antes: cp ponte/.env.example ponte/.env (com PONTE_TOKEN) ;
+#        cp ponte/ponte.toml.example ponte/ponte.toml ;
 #        ponte/scripts/descarregar_modelos.sh  (cria também ponte/trabalho/)
 # UID/GID do utilizador do contentor: PONTE_UID/PONTE_GID (omissão 1000), para
 # os ficheiros em trabalho/ ficarem com o dono certo.
@@ -33,7 +35,7 @@ x-ponte-comum: &comum
     - no-new-privileges:true
   cap_drop:
     - ALL
-  # Rede bridge por omissão.
+  # Rede bridge por omissão (o serviço ponte muda para host, ver abaixo).
 
 services:
   ponte:
@@ -42,9 +44,11 @@ services:
       <<: *build
       target: base
     image: ponte-voz:base
-    # Fase 2, WebSocket: descomentar quando a ponte tiver o servidor WebSocket.
-    # ports:
-    #   - "8765:8765"
+    # Rede do anfitrião (decisão de 2026-12-11): o multicast mDNS não atravessa
+    # a bridge do Docker, e assim a ponte vê o IP real do cliente para o filtro
+    # de redes_permitidas (RF-CFG-01, RF-CFG-05). Porta 8765 sem "ports".
+    network_mode: host
+    command: ["python3", "-m", "ponte.servidor"]
 
   testes:
     <<: *comum

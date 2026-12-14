@@ -17,6 +17,7 @@ constexpr UBaseType_t TAMANHO_FILA_EVENTOS = 16;
 constexpr uint32_t PERIODO_VERIFICACAO_MS = 100;
 
 QueueHandle_t fila_eventos = nullptr;
+QueueHandle_t fila_ponte = nullptr;
 
 // Corre na tarefa de eventos do Arduino: só põe o evento na fila.
 void aoEventoWifi(arduino_event_id_t id) {
@@ -63,6 +64,12 @@ void mostrar(QueueHandle_t fila_ecra, logica::EstadoWifi estado) {
     xQueueSend(fila_ecra, &mensagem, portMAX_DELAY);
 }
 
+void avisarPonte(bool ligado) {
+    // Espera por espaço: a ponte tem de saber sempre se há rede.
+    const auto aviso = AvisoPonte::deWifi(ligado);
+    xQueueSend(fila_ponte, &aviso, portMAX_DELAY);
+}
+
 void tarefaWifi(void* parametro) {
     const auto fila_ecra = static_cast<QueueHandle_t>(parametro);
     const bool tem_credenciais = WIFI_SSID[0] != '\0';
@@ -72,6 +79,7 @@ void tarefaWifi(void* parametro) {
     const logica::AcaoWifi primeira_acao = maquina.iniciar(tem_credenciais, millis());
     logica::EstadoWifi mostrado = maquina.estado();
     mostrar(fila_ecra, mostrado);
+    bool ponte_avisada = false;  // a ponte arranca a supor que não há rede
 
     if (tem_credenciais) {
         WiFi.persistent(false);
@@ -102,12 +110,18 @@ void tarefaWifi(void* parametro) {
             mostrado = maquina.estado();
             mostrar(fila_ecra, mostrado);
         }
+        const bool ligado = mostrado == logica::EstadoWifi::Ligado;
+        if (ligado != ponte_avisada) {
+            ponte_avisada = ligado;
+            avisarPonte(ligado);
+        }
     }
 }
 
 }  // namespace
 
-bool iniciarTarefaWifi(QueueHandle_t fila_ecra) {
+bool iniciarTarefaWifi(QueueHandle_t fila_ecra, QueueHandle_t fila_ponte_) {
+    fila_ponte = fila_ponte_;
     fila_eventos = xQueueCreate(TAMANHO_FILA_EVENTOS, sizeof(logica::EventoWifi));
     return fila_eventos != nullptr &&
            xTaskCreate(tarefaWifi, "wifi", 4096, fila_ecra, 2, nullptr) == pdPASS;

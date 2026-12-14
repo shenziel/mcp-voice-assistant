@@ -1,10 +1,10 @@
-# Ponte de voz (Fase 0)
+# Ponte de voz (Fases 0 e 2)
 
-Núcleo da ponte: recebe um WAV, transcreve-o (whisper.cpp), envia o texto ao `opencode serve` e devolve a resposta falada em WAV (Piper). Ainda sem WebSocket nem placa.
+Núcleo da ponte: recebe um WAV, transcreve-o (whisper.cpp), envia o texto ao `opencode serve` e devolve a resposta falada em WAV (Piper). Na Fase 2 junta-se o servidor WebSocket do protocolo v1 (`docs/PROTOCOLO.md`), por agora só com texto (`ola`, `eco`, `ping`), e o anúncio mDNS de `ponte.local` (secção 6).
 
 Requisitos cobertos (parcialmente): RF-PON-03 (deteção pt/en), RF-PON-05 ("Não percebi" sem chamar o opencode), RF-PON-06 (resposta curta na língua detetada), RF-PON-07 (voz da mesma língua), RF-PON-10 (motores por configuração), RF-CFG-07 (ficheiro de configuração), RF-CFG-08 (segredos fora do repositório), RF-ERR-04 (tempo limite do opencode).
 
-Só usa a biblioteca padrão do Python 3.12. O pytest só é preciso para os testes.
+A CLI da Fase 0 só usa a biblioteca padrão do Python 3.12. O servidor da Fase 2 usa `websockets==17.4` e `zeroconf==0.154.1` (com `ifaddr==0.2.0`), fixados em `requirements.txt` e, com hashes, em `requirements.lock.txt` (imagem Docker). O pytest só é preciso para os testes.
 
 ## 1. Instalar os motores
 
@@ -18,7 +18,7 @@ Só usa a biblioteca padrão do Python 3.12. O pytest só é preciso para os tes
 
 ```bash
 cp ponte/ponte.toml.example ponte/ponte.toml   # motores, caminhos, vozes, URL, tempo limite
-cp ponte/.env.example ponte/.env               # OPENCODE_SERVER_PASSWORD
+cp ponte/.env.example ponte/.env               # OPENCODE_SERVER_PASSWORD e PONTE_TOKEN
 ```
 
 `ponte.toml` e `.env` são ignorados pelo git. Para trocar de motor, basta mudar `[motores].stt` / `[motores].tts` (`whispercpp`, `piper` ou `falso`). `OPENCODE_URL` substitui o `[opencode].url`.
@@ -29,12 +29,12 @@ API do opencode usada (confirmada no OpenAPI do opencode v2.3.0, autenticação 
 
 ```bash
 cd ponte
-python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
+python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt   # inclui websockets e zeroconf
 source .venv/bin/activate
 python3 -m pytest -q -rs
 ```
 
-Os testes usam motores falsos e um servidor opencode falso. Os testes marcados `integracao` são saltados, com a razão indicada, quando faltam `whisper-cli`, `piper`, `ffmpeg`, os modelos ou vozes, ou o servidor em `OPENCODE_URL`. Para correr só esses: `python3 -m pytest -m integracao -rs`.
+Os testes usam motores falsos e um servidor opencode falso. Os do servidor WebSocket (`test_servidor.py`) ligam-se só a `127.0.0.1`, numa porta livre, com tempos reduzidos; os do mDNS (`test_anuncio.py`) não usam a rede. Os testes marcados `integracao` são saltados, com a razão indicada, quando faltam `whisper-cli`, `piper`, `ffmpeg`, os modelos ou vozes, ou o servidor em `OPENCODE_URL`. Para correr só esses: `python3 -m pytest -m integracao -rs`.
 
 ## 4. CLI
 
@@ -51,9 +51,9 @@ A CLI mostra a transcrição, a língua e a resposta, e grava `saida.wav`. Códi
 
 A ponte inteira (Python, `whisper-cli` e `piper`) corre num contentor (decisão de 2026-12-04 em `docs/DECISOES.md`). Todos os ficheiros estão em `ponte/`: `Dockerfile`, `compose.yaml`, `.dockerignore` e `scripts/descarregar_modelos.sh`. O código da ponte é o mesmo; só muda onde os binários estão instalados.
 
-Versões fixadas: whisper.cpp `v1.9.6` (o build verifica o commit `96ec4d98…`; compilado estático, `GGML_NATIVE=OFF`, `whisper-cli --version` mostra `1.9.6`), imagem `python:3.12.16-slim-bookworm` fixada por digest, e todos os pacotes Python (incluindo os transitivos) com versão exata e hash: `requirements-piper.lock.txt` (venv `/opt/piper`: `piper-tts==1.9.0`, `onnxruntime==1.32.0`, …) e `requirements-dev.lock.txt` (pytest do alvo `dev`). O `.venv` do host continua a usar `requirements-dev.txt`.
+Versões fixadas: whisper.cpp `v1.9.6` (o build verifica o commit `96ec4d98…`; compilado estático, `GGML_NATIVE=OFF`, `whisper-cli --version` mostra `1.9.6`), imagem `python:3.12.16-slim-bookworm` fixada por digest, e todos os pacotes Python (incluindo os transitivos) com versão exata e hash: `requirements-piper.lock.txt` (venv `/opt/piper`: `piper-tts==1.9.0`, `onnxruntime==1.32.0`, …), `requirements.lock.txt` (Python do sistema: `websockets==17.4`, `zeroconf==0.154.1`, `ifaddr==0.2.0`) e `requirements-dev.lock.txt` (pytest do alvo `dev`). O `.venv` do host continua a usar `requirements-dev.txt`.
 
-Modelos, vozes, `ponte.toml` e `.env` **não** entram na imagem: são montados pelo `compose.yaml` (modelos, vozes e `ponte.toml` só de leitura). Para trocar de voz ou modelo, basta editar `ponte/ponte.toml`, sem rebuild (RF-PON-10, RF-CFG-07). Os segredos chegam só por `env_file` (RF-CFG-08). O contentor corre com um utilizador sem privilégios, sistema de ficheiros só de leitura e `/tmp` em memória. A imagem `base` só leva o código de execução (sem `tests/`, `scripts/` nem `README.md`).
+Modelos, vozes, `ponte.toml` e `.env` **não** entram na imagem: são montados pelo `compose.yaml` (modelos, vozes e `ponte.toml` só de leitura). Para trocar de voz ou modelo, basta editar `ponte/ponte.toml`, sem rebuild (RF-PON-10, RF-CFG-07). Os segredos chegam só por `env_file` (RF-CFG-08). O contentor corre com um utilizador sem privilégios, sistema de ficheiros só de leitura e `/tmp` em memória. A imagem `base` só leva o código de execução (sem `tests/`, `scripts/` nem `README.md`) e, por omissão, corre o servidor WebSocket (secção 6).
 
 Notas:
 
@@ -120,3 +120,73 @@ sudo ufw status numbered
 ```
 
 No `ponte/.env`, `OPENCODE_URL=http://<ip-do-servidor>:4096`. Se o opencode não responder, a CLI termina com a mensagem de falha e código 1 depois de `[opencode].tempo_limite` segundos (RF-ERR-04).
+
+## 6. Servidor WebSocket e mDNS (Fase 2)
+
+Requisitos: RF-PON-01 (protocolo dispositivo ↔ ponte), RF-CFG-01 (descoberta por mDNS), RF-CFG-04 (token), RF-CFG-05 (só rede local), RF-CFG-08 (segredos fora do repositório). O contrato é `docs/PROTOCOLO.md` (versão 1).
+
+### 6.1. Token
+
+```bash
+openssl rand -hex 32          # 64 caracteres hexadecimais
+```
+
+Põe o valor em `ponte/.env` (`PONTE_TOKEN=…`) e o mesmo valor em `PONTE_TOKEN` no `firmware/include/secrets.h`. Ambos os ficheiros são ignorados pelo git (`git check-ignore ponte/.env` confirma). O servidor recusa arrancar (código de saída 2) se `PONTE_TOKEN` faltar ou tiver menos de 32 caracteres. O token nunca é escrito no log: o logger interno do `websockets` fica preso em INFO, porque em DEBUG escreveria o conteúdo dos frames.
+
+### 6.2. Configuração
+
+Tabela `[servidor]` do `ponte.toml` (ver `ponte.toml.example`): `escuta` (`""` = todas as interfaces), `porta` (8765), `caminho` (`/ws`), `redes_permitidas`, `max_ligacoes` (4), `tempo_ola` (5 s), `tempo_inativo` (45 s), `anunciar_mdns` e `nome_mdns` (`ponte` → `ponte.local`).
+
+`redes_permitidas` deve ser a sub-rede de casa (o exemplo usa `192.168.1.0/24`, `127.0.0.0/8` e `::1/128`; confirma a tua com `ip -4 addr`). Sem a chave, a omissão são todas as redes privadas mais localhost. Origens fora da lista recebem HTTP 403 antes do upgrade, e a recusa fica no log com o IP e a hora.
+
+### 6.3. Arrancar
+
+Sem Docker, a partir da raiz do repositório:
+
+```bash
+ponte/.venv/bin/python -m ponte.servidor [--config ponte/ponte.toml]
+```
+
+Em Docker (o serviço `ponte` usa `network_mode: host`, por isso não há `ports`; a porta 8765 abre diretamente no anfitrião):
+
+```bash
+docker compose -f ponte/compose.yaml build ponte
+docker compose -f ponte/compose.yaml up -d ponte
+docker compose -f ponte/compose.yaml logs -f ponte
+docker compose -f ponte/compose.yaml down          # parar (fecha as ligações com 1001)
+```
+
+A CLI da Fase 0 continua disponível: `python3 -m ponte entrada.wav saida.wav` (e, em Docker, `docker compose -f ponte/compose.yaml run --rm ponte python3 -m ponte …`).
+
+Se o anfitrião tiver firewall (`ufw`), abre a porta 8765/tcp e o mDNS (5353/udp) só para a rede de casa, por exemplo `sudo ufw allow from 192.168.1.0/24 to any port 8765 proto tcp` e `sudo ufw allow from 192.168.1.0/24 to any port 5353 proto udp`.
+
+### 6.4. Verificar
+
+Noutro computador da rede (ou no próprio), com o `avahi-utils` instalado:
+
+```bash
+avahi-resolve -n ponte.local                 # deve mostrar o IP da ponte
+avahi-browse -rt _ponte-voz._tcp             # "Ponte de voz", porta 8765, txt = ["caminho=/ws" "versao=1"]
+```
+
+O anúncio usa só os IPv4 das interfaces físicas (ignora `docker0`, `br-*`, `veth*`, …). Se nenhum for encontrado, ou o mDNS falhar, a ponte arranca na mesma e regista o problema no log: a placa usa então o `host` da NVS (RF-CFG-02). Para desligar o anúncio: `anunciar_mdns = false`.
+
+Os IPv4 anunciados são lidos só no arranque da ponte. Faz uma reserva DHCP no router para o computador da ponte, para o IP não mudar (e para o `host` guardado na NVS continuar certo, RF-CFG-02). Se o IP mudar mesmo assim, reinicia a ponte (`docker compose restart ponte`, ou volta a correr `python3 -m ponte.servidor`) para o mDNS anunciar o endereço novo.
+
+Teste rápido do WebSocket a partir da máquina da ponte (com o venv):
+
+```bash
+ponte/.venv/bin/python - <<'PY'
+import asyncio, json, os
+from websockets.asyncio.client import connect
+async def main():
+    async with connect("ws://127.0.0.1:8765/ws") as ws:
+        await ws.send(json.dumps({"tipo": "ola", "versao": 1, "token": os.environ["PONTE_TOKEN"], "dispositivo": "teste-pc"}))
+        print(await ws.recv())
+        await ws.send('{"tipo":"eco","texto":"ola","id":1}')
+        print(await ws.recv())
+asyncio.run(main())
+PY
+```
+
+(Corre com `PONTE_TOKEN` no ambiente, por exemplo `set -a; . ponte/.env; set +a`.)

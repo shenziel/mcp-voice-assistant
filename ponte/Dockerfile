@@ -6,7 +6,8 @@
 # Alvos:
 #   whisper   compila o whisper-cli (whisper.cpp num commit verificado)
 #   runtime   Python + whisper-cli + Piper + utilizador sem privilégios (sem código)
-#   base      runtime + código de execução da ponte (imagem de execução)
+#   base      runtime + código de execução da ponte (imagem de execução;
+#             por omissão corre o servidor WebSocket, python3 -m ponte.servidor)
 #   dev-deps  runtime + ffmpeg + pytest (camadas que não mudam com o código)
 #   dev       dev-deps + código + testes (testes de integração)
 
@@ -61,6 +62,13 @@ RUN python3 -m venv /opt/piper \
  && rm /tmp/requirements-piper.lock.txt \
  && ln -s /opt/piper/bin/piper /usr/local/bin/piper
 
+# Dependências da ponte (Fase 2: websockets e zeroconf), no Python do sistema,
+# fixadas com hashes em requirements.lock.txt (RF-PON-01, RF-CFG-01).
+COPY requirements.lock.txt /tmp/requirements.lock.txt
+RUN pip install --require-hashes --only-binary :all: -r /tmp/requirements.lock.txt \
+ && rm /tmp/requirements.lock.txt \
+ && python3 -c "import websockets, zeroconf"
+
 # UID/GID declarados só aqui: mudá-los não invalida as camadas anteriores.
 ARG UID=1000
 ARG GID=1000
@@ -83,14 +91,17 @@ ENV HOME=/tmp
 FROM runtime AS base
 ARG UID=1000
 ARG GID=1000
-# Só o código de execução (biblioteca padrão; requirements.txt sem
-# dependências). Sem tests/, scripts/, README.md nem configuração local.
+# Só o código de execução (as dependências já estão no runtime). Sem tests/,
+# scripts/, README.md nem configuração local.
 COPY --chown=root:root __init__.py __main__.py audio.py config.py motores.py \
-     opencode_cliente.py pipeline.py processos.py ponte.toml.example /app/ponte/
+     opencode_cliente.py pipeline.py processos.py \
+     protocolo.py rede.py servidor.py anuncio.py ponte.toml.example /app/ponte/
 COPY --chown=root:root stt /app/ponte/stt
 COPY --chown=root:root tts /app/ponte/tts
 USER ${UID}:${GID}
-CMD ["python3", "-m", "ponte", "--help"]
+# Servidor WebSocket (docs/PROTOCOLO.md); com network_mode: host no compose.
+EXPOSE 8765
+CMD ["python3", "-m", "ponte.servidor"]
 
 # --------------------------------------------------------------- dev-deps ---
 # Antes do código: mudar código ou testes não reinstala o ffmpeg nem o pytest.

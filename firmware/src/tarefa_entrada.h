@@ -4,5 +4,6 @@
 
 #include "mensagens.h"
 
+// Os toques curtos no botão secundário vão também para a tarefa da ponte.
 // Devolve false se não houver memória para a tarefa.
-bool iniciarTarefaEntrada(QueueHandle_t fila_ecra);
+bool iniciarTarefaEntrada(QueueHandle_t fila_ecra, QueueHandle_t fila_ponte);

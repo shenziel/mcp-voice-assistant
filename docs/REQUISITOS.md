@@ -139,3 +139,7 @@ Estes valores são pontos de partida razoáveis; ajusta-os depois dos primeiros 
 | Tempo limite de resposta do opencode | 60 s | RF-ERR-04 |
 | Ecrã desliga após | 60 s sem uso | RF-DIS-14 |
 | Modelo de STT | whisper `small` (multilíngue) | RF-PON-03 |
+| Intervalo de `ping` do dispositivo | 15 s (`pong` em até 10 s) | RF-ERR-02 |
+| Ponte fecha por inatividade | 45 s sem mensagens | RF-ERR-02 |
+| Tempo limite de uma tentativa de ligação à ponte | 10 s (resolução mDNS: 2 s) | RF-ERR-02, RF-CFG-01 |
+| Esperas entre tentativas de ligação à ponte | 1, 2, 4, 8, 16, 30 s (máximo 30 s; 30 s logo após token ou versão inválidos) | RF-ERR-02 |
