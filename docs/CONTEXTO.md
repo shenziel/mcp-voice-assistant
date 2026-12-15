@@ -49,15 +49,42 @@ Requisitos detalhados em `docs/REQUISITOS.md`. Regras para os agentes em `AGENTS
 
 ## Próximo passo
 
-A Fase 0, a ponte em Docker, a Fase 1 e a Fase 2 estão feitas e testadas na placa.
+A Fase 0, a ponte em Docker e as Fases 1, 2 e 3 estão feitas e testadas na placa.
 
 **Fase 2** (RF-PON-01, RF-CFG-01, RF-CFG-02, RF-CFG-04, RF-CFG-05, RF-CFG-08, RF-ERR-02), testada a 2026-12-14 com a ponte em Docker: ligação com token e eco, `ponte.local` por mDNS, ligação mantida pelos pings, religação em 27 s depois de parar a ponte, recusa 4001 com token errado (nova tentativa 30 s depois, token fora do log) e religação depois de desligar o router (RF-ERR-01). Fica por testar a ligação pelo endereço da NVS sem mDNS (RF-CFG-02). Questão em aberto: o limite de 4 ligações da ponte conta ligações sem token (ver `docs/DECISOES.md`).
 
-Segue-se a **Fase 3: áudio e voz para texto**. Muda `docs/PROTOCOLO.md` (mensagens de gravação e transcrição, tamanho dos blocos de áudio e limite dos frames binários), por isso pede aprovação antes de implementar. No Claude Code:
+**Fase 3: áudio e voz para texto** (RF-DIS-01, RF-DIS-02, RF-DIS-03, RF-DIS-04, RF-DIS-05, RF-DIS-07, RF-PON-02, RF-PON-03, RF-PON-04, RF-PON-05, RF-PON-10, RF-ERR-03), com o protocolo **versão 2** (`docs/PROTOCOLO.md`, secção 8). Testada na placa a 2026-12-14 e 2026-12-15, com a ponte em Docker, whisper.cpp `small`, filtro de blocos com fala e segunda passagem em `pt` (ver `docs/DECISOES.md`):
+
+- frases em pt e en, e sussurro: transcrição e língua certas (RF-DIS-01, RF-DIS-03, RF-DIS-07, RF-PON-03, RF-PON-04);
+- 30 s seguidos: a placa parou sozinha aos 30,0 s (motivo `maximo`) e a transcrição saiu coerente (RF-DIS-04);
+- silêncio: filtrado sem chamar o STT (0 de 33 e 1 de 46 blocos acima de 1500; ruído de fundo 300–750 por bloco), ecrã "Nao percebi" (RF-PON-05);
+- toque curto: nada no ecrã (RF-DIS-05);
+- ligação perdida a meio: com a placa reiniciada durante a gravação, a ponte descartou o pedido (`tempo_esgotado`, 4005) e a placa religou; com a ponte parada durante "A transcrever", o pedido foi descartado sem áudio guardado, o ecrã mostrou "Repete o pedido" e depois "Ponte indisponivel", e a placa religou 22 s depois de a ponte arrancar (RF-ERR-03);
+- o ganho do microfone não precisa de mudar.
+
+Limitação aceite: uma palavra solta ("olá") pode sair com a língua errada; as frases funcionam (ver `docs/DECISOES.md`, 2026-12-15). Questões em aberto que passam para a Fase 4: o STT demora 15–25 s por pedido, e o limite de 4 ligações da ponte conta ligações sem token.
+
+**Agora:** fazer o commit da Fase 3 (é o utilizador que o faz; o workflow nunca faz commit).
+
+**Depois: Fase 4, ligar ao opencode serve** (RF-PON-06, RF-PON-11, RF-CON-01, RF-CON-02, RF-CON-03, RF-CON-04, RF-CON-05, RF-DIS-08, RF-DIS-11, RF-CFG-06, RF-CFG-07, RF-ERR-04, RF-ERR-08). O utilizador decidiu que o log de pedidos da ponte (RF-PON-11) entra nesta fase. A resposta é só texto no ecrã; a voz fica para a Fase 5. A lentidão do STT é candidata a tratar nesta fase, porque soma ao tempo de resposta do opencode (modelo `base` ou opções de compilação do whisper.cpp; ver `docs/DECISOES.md`).
+
+Comando sugerido no Claude Code:
 
 ```
-/tarefa Fase 3: áudio e voz para texto. Gravar enquanto o botão principal está carregado e enviar à ponte em blocos PCM 16 kHz mono 16 bits pelo WebSocket; duração máxima 30 s e mínima 0,5 s; a ponte junta os blocos, transcreve com whisper.cpp, deteta pt/en e devolve a transcrição ao ecrã; "Não percebi" sem fala; pedido descartado se a ligação cair (RF-DIS-01, RF-DIS-02, RF-DIS-03, RF-DIS-04, RF-DIS-05, RF-DIS-07, RF-PON-02, RF-PON-03, RF-PON-04, RF-PON-05, RF-PON-10, RF-ERR-03)
+/tarefa Fase 4: ligar a ponte ao opencode serve (RF-PON-06, RF-PON-11, RF-CON-01 a RF-CON-05, RF-DIS-08, RF-DIS-11, RF-CFG-06, RF-CFG-07, RF-ERR-04, RF-ERR-08). Primeiro o arquiteto propõe a versão 3 do protocolo (texto da resposta, reinício de conversa, "Ocupado", erro do opencode) e para para aprovação. Depois: sessão do opencode por dispositivo com expiração e reinício pela pressão longa do botão secundário; agente de voz dedicado sem shell nem edição de ficheiros; resposta curta na língua detetada; log de cada pedido (hora, língua, transcrição, duração de cada passo) num ficheiro; resposta no ecrã com scroll pelo botão secundário. Avaliar a lentidão do STT (whisper `base` ou compilação otimizada).
 ```
+
+Ordem prevista das subtarefas:
+
+1. Agente `arquiteto`: protocolo v3 em `docs/PROTOCOLO.md` e decisões (tempo de expiração da sessão, tempo limite do opencode, formato e rotação do log, agente de voz do opencode), com aprovação do utilizador.
+2. Agente `ponte`: lógica pura (protocolo v3, sessões com expiração, log de pedidos) com testes.
+3. Agente `ponte`: cliente do `opencode serve` (`OPENCODE_URL`, palavra-passe pelo `.env`), tempo limite e "Ocupado"; testes com servidor opencode falso.
+4. Agente `ponte` (opcional): medir e reduzir o tempo do STT.
+5. Agente `firmware`: lógica pura (protocolo v3, scroll do texto, reinício de conversa) com testes `native`.
+6. Agente `firmware`: ecrã da resposta, scroll e pressão longa no botão secundário.
+7. Agente `revisor`: revisão e teste de integração com o opencode falso.
+
+Fica por configurar fora do repositório: a firewall no computador do opencode, que só deve aceitar a porta 4096 vinda do computador da ponte (RF-CFG-06).
 
 ## Documentos no Claude
 

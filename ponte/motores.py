@@ -22,7 +22,7 @@ class ErroMotorDesconhecido(ValueError):
 
 
 FABRICAS_STT: dict[str, Callable[[Config], MotorSTT]] = {
-    "whispercpp": lambda c: MotorWhisperCpp(c.whispercpp, c.lingua_por_omissao),
+    "whispercpp": lambda c: MotorWhisperCpp(c.whispercpp),
     "falso": lambda c: MotorSTTFalso(c.falso.texto, c.falso.lingua),
 }
 

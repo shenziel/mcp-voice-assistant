@@ -2,7 +2,7 @@
 
 Anuncia o nome ``ponte.local`` (registo A, IPv4) e o serviço
 ``_ponte-voz._tcp.local.`` (instância ``Ponte de voz``, porta 8765, TXT
-``versao=1`` e ``caminho=/ws``) com a biblioteca ``zeroconf``. Desliga-se com
+``versao=2`` e ``caminho=/ws``) com a biblioteca ``zeroconf``. Desliga-se com
 ``[servidor].anunciar_mdns = false``.
 
 Em Docker, o contentor usa ``network_mode: host`` (decisão de 2026-12-11), por

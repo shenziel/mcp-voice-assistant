@@ -1,8 +1,8 @@
-# Ponte de voz (Fases 0 e 2)
+# Ponte de voz (Fases 0, 2 e 3)
 
-Núcleo da ponte: recebe um WAV, transcreve-o (whisper.cpp), envia o texto ao `opencode serve` e devolve a resposta falada em WAV (Piper). Na Fase 2 junta-se o servidor WebSocket do protocolo v1 (`docs/PROTOCOLO.md`), por agora só com texto (`ola`, `eco`, `ping`), e o anúncio mDNS de `ponte.local` (secção 6).
+Núcleo da ponte: recebe um WAV, transcreve-o (whisper.cpp), envia o texto ao `opencode serve` e devolve a resposta falada em WAV (Piper). Na Fase 2 junta-se o servidor WebSocket (`docs/PROTOCOLO.md`) com `ola`, `eco` e `ping` e o anúncio mDNS de `ponte.local` (secção 6). Na Fase 3 o protocolo passa à **versão 2**: a placa envia o áudio da pergunta em frames binários e a ponte devolve a transcrição e a língua (secção 7). A ponte aceita só a versão 2.
 
-Requisitos cobertos (parcialmente): RF-PON-03 (deteção pt/en), RF-PON-05 ("Não percebi" sem chamar o opencode), RF-PON-06 (resposta curta na língua detetada), RF-PON-07 (voz da mesma língua), RF-PON-10 (motores por configuração), RF-CFG-07 (ficheiro de configuração), RF-CFG-08 (segredos fora do repositório), RF-ERR-04 (tempo limite do opencode).
+Requisitos cobertos (parcialmente): RF-PON-01 a RF-PON-05 (pedidos de áudio e transcrição, Fase 3), RF-DIS-04 e RF-DIS-05 (limites de duração verificados na ponte), RF-ERR-03 (ligação perdida durante um pedido), RF-PON-03 (deteção pt/en), RF-PON-05 ("Não percebi" sem chamar o opencode), RF-PON-06 (resposta curta na língua detetada), RF-PON-07 (voz da mesma língua), RF-PON-10 (motores por configuração), RF-CFG-07 (ficheiro de configuração), RF-CFG-08 (segredos fora do repositório), RF-ERR-04 (tempo limite do opencode).
 
 A CLI da Fase 0 só usa a biblioteca padrão do Python 3.12. O servidor da Fase 2 usa `websockets==17.4` e `zeroconf==0.154.1` (com `ifaddr==0.2.0`), fixados em `requirements.txt` e, com hashes, em `requirements.lock.txt` (imagem Docker). O pytest só é preciso para os testes.
 
@@ -34,7 +34,7 @@ source .venv/bin/activate
 python3 -m pytest -q -rs
 ```
 
-Os testes usam motores falsos e um servidor opencode falso. Os do servidor WebSocket (`test_servidor.py`) ligam-se só a `127.0.0.1`, numa porta livre, com tempos reduzidos; os do mDNS (`test_anuncio.py`) não usam a rede. Os testes marcados `integracao` são saltados, com a razão indicada, quando faltam `whisper-cli`, `piper`, `ffmpeg`, os modelos ou vozes, ou o servidor em `OPENCODE_URL`. Para correr só esses: `python3 -m pytest -m integracao -rs`.
+Os testes usam motores falsos e um servidor opencode falso. Os do servidor WebSocket (`test_servidor.py` e, para os pedidos de áudio, `test_servidor_audio.py`) ligam-se só a `127.0.0.1`, numa porta livre, com tempos reduzidos; os do mDNS (`test_anuncio.py`) não usam a rede. Os testes marcados `integracao` são saltados, com a razão indicada, quando faltam `whisper-cli`, `piper`, `ffmpeg`, os modelos ou vozes, ou o servidor em `OPENCODE_URL`. Para correr só esses: `python3 -m pytest -m integracao -rs`.
 
 ## 4. CLI
 
@@ -123,7 +123,7 @@ No `ponte/.env`, `OPENCODE_URL=http://<ip-do-servidor>:4096`. Se o opencode não
 
 ## 6. Servidor WebSocket e mDNS (Fase 2)
 
-Requisitos: RF-PON-01 (protocolo dispositivo ↔ ponte), RF-CFG-01 (descoberta por mDNS), RF-CFG-04 (token), RF-CFG-05 (só rede local), RF-CFG-08 (segredos fora do repositório). O contrato é `docs/PROTOCOLO.md` (versão 1).
+Requisitos: RF-PON-01 (protocolo dispositivo ↔ ponte), RF-CFG-01 (descoberta por mDNS), RF-CFG-04 (token), RF-CFG-05 (só rede local), RF-CFG-08 (segredos fora do repositório). O contrato é `docs/PROTOCOLO.md` (versão 2; a ponte recusa a versão 1 com 4002).
 
 ### 6.1. Token
 
@@ -166,7 +166,7 @@ Noutro computador da rede (ou no próprio), com o `avahi-utils` instalado:
 
 ```bash
 avahi-resolve -n ponte.local                 # deve mostrar o IP da ponte
-avahi-browse -rt _ponte-voz._tcp             # "Ponte de voz", porta 8765, txt = ["caminho=/ws" "versao=1"]
+avahi-browse -rt _ponte-voz._tcp             # "Ponte de voz", porta 8765, txt = ["caminho=/ws" "versao=2"]
 ```
 
 O anúncio usa só os IPv4 das interfaces físicas (ignora `docker0`, `br-*`, `veth*`, …). Se nenhum for encontrado, ou o mDNS falhar, a ponte arranca na mesma e regista o problema no log: a placa usa então o `host` da NVS (RF-CFG-02). Para desligar o anúncio: `anunciar_mdns = false`.
@@ -181,7 +181,7 @@ import asyncio, json, os
 from websockets.asyncio.client import connect
 async def main():
     async with connect("ws://127.0.0.1:8765/ws") as ws:
-        await ws.send(json.dumps({"tipo": "ola", "versao": 1, "token": os.environ["PONTE_TOKEN"], "dispositivo": "teste-pc"}))
+        await ws.send(json.dumps({"tipo": "ola", "versao": 2, "token": os.environ["PONTE_TOKEN"], "dispositivo": "teste-pc"}))
         print(await ws.recv())
         await ws.send('{"tipo":"eco","texto":"ola","id":1}')
         print(await ws.recv())
@@ -190,3 +190,92 @@ PY
 ```
 
 (Corre com `PONTE_TOKEN` no ambiente, por exemplo `set -a; . ponte/.env; set +a`.)
+
+## 7. Pedidos de áudio e transcrição (Fase 3)
+
+Requisitos: RF-PON-01 a RF-PON-05, RF-PON-10, RF-DIS-04 e RF-DIS-05 (verificação na ponte), RF-ERR-03. O contrato é a secção 8 de `docs/PROTOCOLO.md`.
+
+### 7.1. Como funciona
+
+- A placa envia `audio_inicio`, o áudio em frames binários (PCM s16le, 16 kHz, mono, blocos de 3200 bytes = 100 ms) e `audio_fim`. A ponte responde `estado` (`a_transcrever`) e depois exatamente uma mensagem terminal: `transcricao` (texto e `lingua` `pt`/`en`) ou `erro` com o `pedido` (`nao_percebi`, `audio_curto`, `audio_longo`, `audio_invalido`, `ocupado`, `tempo_esgotado`, `stt_falhou`).
+- Limites fixos do protocolo (não são configuração): mínimo 0,5 s (16 000 bytes), máximo 30,5 s (976 000 bytes), 5 s sem blocos durante a gravação e 120 s para o STT.
+- A lógica dos pedidos está em `pedidos.py` (pura, testada sem rede). O servidor corre o STT numa tarefa à parte, por isso continua a responder a `ping` enquanto transcreve.
+- O motor de STT vem de `[motores].stt` (`whispercpp` ou `falso`, RF-PON-10). O tempo limite do STT é `min([whispercpp].tempo_limite, 120)` segundos.
+- **Filtro de silêncio (RF-PON-05, `docs/PROTOCOLO.md` §8.3 regra 7):** antes do STT, a ponte divide o PCM em blocos de 100 ms (1600 amostras) e calcula o RMS de cada um (amplitude s16, 0 a 32 767). Ignora os 3 primeiros e os 3 últimos blocos (300 ms em cada ponta, onde ficam os cliques do botão ao carregar e ao largar). Só chama o STT se pelo menos `[stt].blocos_minimos` blocos (omissão `3`, ou seja 0,3 s de fala) tiverem RMS ≥ `[stt].energia_minima` (omissão `1500`); caso contrário, responde `erro nao_percebi` sem chamar o motor de STT (nem escrever o WAV). `energia_minima = 0` desliga o filtro. `blocos_minimos` tem de ser um inteiro ≥ 1.
+  - Pedidos curtos: se, sem as pontas, sobrarem menos de `blocos_minimos` blocos, contam todos os blocos (p. ex. um pedido de 0,5 s tem 5 blocos e contam os 5, incluindo os cliques).
+  - Bloco parcial: se o áudio não tiver um número inteiro de blocos, o último bloco (com menos de 100 ms) aparece em `rms_100ms`, mas nunca conta para o filtro. Está sempre dentro dos últimos 300 ms, e um RMS com menos amostras não é comparável. Na prática, as pontas ignoradas no fim são esse bloco parcial mais os 3 últimos blocos completos.
+  - Valores medidos na placa (`docs/DECISOES.md`, 2026-12-14): ruído em silêncio ~510–750 por bloco, fala 1000–19000, cliques ~3200–3900 no primeiro e no último bloco.
+  - A conta usa só a biblioteca padrão (`array` e `math.sumprod`) e corre noutra thread (cerca de 0,1 s no pior caso para 30 s).
+- **Língua (RF-PON-03, §8.3 regra 8):** vem do motor de STT (`whisper-cli -l auto`). Se não for `pt` nem `en` (p. ex. `tr`, `zh` ou nenhuma), a ponte transcreve de novo o mesmo WAV com a língua forçada a `[stt].lingua_alternativa` (omissão `"pt"`; só aceita `"pt"` ou `"en"`, outro valor impede o arranque) — no whisper.cpp, `-l pt` em vez de `-l auto` — e responde `transcricao` com `lingua` igual a esse valor. Motivo: palavras curtas como "olá" não chegam para a deteção de língua do whisper (foram detetadas como turco na placa).
+  - Se a segunda transcrição ficar vazia depois de limpa (regra 7), a resposta é `erro nao_percebi` (`sem fala reconhecida`); se o motor devolver uma língua diferente da forçada, também `erro nao_percebi` (`língua não suportada`). Nunca há terceira passagem.
+  - Uma primeira transcrição vazia dá `nao_percebi` logo, sem segunda passagem, qualquer que seja a língua.
+  - As duas passagens partilham o mesmo tempo limite (`min([whispercpp].tempo_limite, 120)` s, contado desde o início da primeira): a segunda só recebe o tempo que sobra e, se esgotar, a resposta é `erro stt_falhou` (§8.3 regra 9). Continua a haver exatamente uma mensagem terminal.
+  - O WAV é o mesmo nas duas passagens e só é apagado no fim. Se a ligação cair (ou chegar `audio_cancelar`) durante a segunda passagem, o `whisper-cli` dessa passagem é morto e o WAV apagado.
+  - No log fica uma linha INFO, sem o texto: `pedido 7: língua tr fora de pt/en; segunda passagem em pt`.
+  - A antiga chave `[geral].lingua_por_omissao` deixou de existir; se ainda estiver no `ponte.toml`, é ignorada com um aviso no arranque e podes apagá-la.
+  - A CLI (secção 4) segue a mesma regra: faz a segunda passagem e, se ficar vazia, responde "Não percebi" sem chamar o opencode.
+- O áudio fica em memória e, só durante o STT, num WAV temporário em `/tmp` (no contentor, um `tmpfs` em RAM, ~1 MB por pedido no máximo). O WAV é apagado logo a seguir. Se a ligação cair, a ponte cancela o STT (mata o `whisper-cli`), descarta o áudio e apaga o WAV. Nunca vai áudio para disco permanente.
+- O log regista o pedido, o número de bytes, a duração e a língua, mas nunca o áudio nem o texto transcrito.
+- **Linha de diagnóstico** (nível INFO, uma por pedido que chega ao fim da gravação, só números):
+
+  ```text
+  dispositivo=m5s3-a1b2c3 pedido 7: energia decisao=filtrado_energia limiar=1500 blocos_minimos=3 blocos_acima=0/5 rms_total=1593 rms_util=641 pico=6407 pico_util=1263 saturadas=0.00% saturadas_util=0.00% amostras=17600 rms_100ms=[3674,595,691,644,519,612,724,689,562,595,3297]
+  dispositivo=m5s3-a1b2c3 pedido 8: energia decisao=enviado_stt limiar=1500 blocos_minimos=3 blocos_acima=4/6 rms_total=2705 rms_util=3178 pico=8826 pico_util=8826 saturadas=0.00% saturadas_util=0.00% amostras=19200 rms_100ms=[3897,616,539,2935,4131,5123,2784,696,654,597,578,3266]
+  ```
+
+  - `decisao`: `filtrado_energia` (respondeu `nao_percebi` sem STT) ou `enviado_stt`;
+  - `limiar` e `blocos_minimos`: os valores de `[stt]` em uso;
+  - `blocos_acima=N/M`: N blocos com RMS ≥ `limiar` entre os M blocos considerados (sem as pontas, ou todos nos pedidos curtos); o STT é chamado se N ≥ `blocos_minimos`;
+  - `rms_total`, `pico` e `saturadas`: o áudio todo;
+  - `rms_util`, `pico_util` e `saturadas_util`: só os M blocos considerados (sem as duas pontas). São informativos: a decisão usa só `blocos_acima`;
+  - `saturadas` e `saturadas_util`: percentagem de amostras com |v| ≥ 32 000;
+  - `rms_100ms`: RMS de cada bloco de 100 ms, pela ordem (até 300 valores para 30 s; o último pode ser parcial).
+
+  Para afinar: compara os valores de `rms_100ms` nos blocos de silêncio e de fala, e põe `energia_minima` entre os dois, mais perto do silêncio. Se o filtro deixar passar ruído, sobe `blocos_minimos`; se cortar palavras curtas, desce-o. Se a saturação só aparece no primeiro e no último bloco, são os cliques do botão; se aparece ao longo de `rms_100ms` também quando falas, o ganho do microfone está alto.
+
+### 7.2. Preparar o teste real
+
+O servidor usa o whisper.cpp real com o `ponte.toml` do exemplo. Antes do primeiro teste com a placa, descarrega o modelo (e as vozes), a partir da raiz do repositório:
+
+```bash
+ponte/scripts/descarregar_modelos.sh                 # ggml-small.bin em ponte/modelos/ (verifica SHA-256)
+docker compose -f ponte/compose.yaml build           # a imagem tem de incluir o código da Fase 3
+docker compose -f ponte/compose.yaml up -d ponte     # recria o contentor com a imagem nova
+docker compose -f ponte/compose.yaml logs -f ponte   # deve mostrar "motor de STT: whispercpp"
+```
+
+Sem o modelo, a ponte arranca na mesma, mas cada pedido termina com `erro stt_falhou` (o motivo fica no log). Para testar a placa sem whisper, põe `stt = "falso"` em `[motores]`: todos os pedidos devolvem o texto e a língua de `[falso]`. Com `ponte.toml` montado como ficheiro único, reinicia o contentor depois de o editar (secção 5).
+
+### 7.3. Testar sem a placa
+
+Envia um WAV (16 kHz, mono, 16 bits; converte com o `ffmpeg` da secção 4) como a placa faria, com o venv e o `PONTE_TOKEN` no ambiente (`set -a; . ponte/.env; set +a`):
+
+```bash
+ponte/.venv/bin/python - exemplo_pt.wav <<'FIM'
+import asyncio, json, os, sys, wave
+from websockets.asyncio.client import connect
+async def main(caminho):
+    with wave.open(caminho, "rb") as w:
+        pcm = w.readframes(w.getnframes())
+    async with connect("ws://127.0.0.1:8765/ws", compression=None) as ws:
+        await ws.send(json.dumps({"tipo": "ola", "versao": 2, "token": os.environ["PONTE_TOKEN"], "dispositivo": "teste-pc"}))
+        print(await ws.recv())
+        await ws.send(json.dumps({"tipo": "audio_inicio", "pedido": 1, "formato": "pcm_s16le", "taxa": 16000, "canais": 1}))
+        for i in range(0, len(pcm), 3200):
+            await ws.send(pcm[i:i + 3200])
+        await ws.send(json.dumps({"tipo": "audio_fim", "pedido": 1, "motivo": "largado"}))
+        print(await ws.recv())   # {"tipo":"estado","pedido":1,"estado":"a_transcrever"}
+        print(await ws.recv())   # {"tipo":"transcricao",...} ou {"tipo":"erro",...}
+asyncio.run(main(sys.argv[1]))
+FIM
+```
+
+### 7.4. Testes automáticos
+
+- `tests/test_pedidos.py`: máquina de estados dos pedidos, com relógio falso (limites, `ocupado`, `pedido_invalido`, `audio_invalido`, `tempo_esgotado`, cancelamento, uma mensagem terminal por pedido).
+- `tests/test_servidor_audio.py`: os mesmos casos pelo WebSocket, com motores de STT falsos e tempos reduzidos, incluindo `ping` durante o STT, fecho da ligação a meio (tarefa cancelada, `whisper-cli` morto, nenhum ficheiro temporário) e a troca de motor pela configuração.
+- `tests/test_servidor_audio_real.py` (marcador `integracao`): frase em português e em inglês sintetizada com o Piper (língua e palavra-chave certas) e 2 s de silêncio (`nao_percebi`). São saltados se faltar `whisper-cli`, o modelo, o `piper`, as vozes ou o `ffmpeg`. Em Docker, com os modelos descarregados: `docker compose -f ponte/compose.yaml run --rm testes python3 -m pytest ponte/tests -m integracao -rs`.
+
+- `tests/test_audio.py` e `tests/test_pedidos.py`: RMS por bloco, pico e saturação (cliques nas duas pontas, blocos considerados, bloco parcial, pedido curto, desempenho com 30 s) e a decisão do filtro de silêncio (silêncio real com cliques, palavra curta de 0,4 s, 2 blocos acima, pedido de 0,5 s, limiar 0) e da língua.
+
+Risco conhecido (`docs/DECISOES.md`, 2026-12-14): com pouco áudio ou só ruído, o modelo `small` inventa frases curtas ("you" com 2 s de zeros; caracteres não latinos com o silêncio real da placa). O filtro de energia trata o silêncio e a regra da língua trata o texto não latino; ruído acima do limiar pode ainda passar. Se o limiar não chegar, a alternativa registada é o VAD do whisper.cpp.

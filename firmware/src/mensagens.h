@@ -5,33 +5,27 @@
 #include <freertos/queue.h>
 
 #include <gestos.h>
+#include <maquina_pedido.h>
 #include <maquina_ponte.h>
 #include <maquina_wifi.h>
 
 #include <cstddef>
 
 constexpr int8_t BATERIA_DESCONHECIDA = -1;
-constexpr size_t TAMANHO_ECO_ECRA = 33;  // o ecrã só mostra o início do eco
 
-// Tudo o que chega à tarefa do ecrã.
+// Tudo o que chega à tarefa do ecrã. O texto do pedido (até ~1 KB) não vai
+// aqui: fica na caixa do pedido (ver iniciarTarefaEcra) e esta mensagem só
+// avisa que mudou.
 struct MensagemEcra {
-    enum class Tipo : uint8_t { Gesto, Bateria, Wifi, Ponte, Eco };
+    enum class Tipo : uint8_t { Bateria, Wifi, Ponte, Pedido };
 
     Tipo tipo;
     union {
-        logica::Gesto gesto;
         int8_t bateria;  // 0 a 100, ou BATERIA_DESCONHECIDA
         logica::EstadoWifi wifi;
         logica::EstadoPonte ponte;
-        char eco[TAMANHO_ECO_ECRA];  // só ASCII visível
     };
 
-    static MensagemEcra deGesto(logica::Gesto g) {
-        MensagemEcra m;
-        m.tipo = Tipo::Gesto;
-        m.gesto = g;
-        return m;
-    }
     static MensagemEcra deBateria(int8_t percentagem) {
         MensagemEcra m;
         m.tipo = Tipo::Bateria;
@@ -50,29 +44,60 @@ struct MensagemEcra {
         m.ponte = estado;
         return m;
     }
-    // Corta o texto e troca o que o tipo de letra não tem (acentos, controlo) por '?'.
-    static MensagemEcra deEco(const char* texto) {
+    static MensagemEcra dePedido() {
         MensagemEcra m;
-        m.tipo = Tipo::Eco;
-        size_t i = 0;
-        for (; texto != nullptr && texto[i] != '\0' && i + 1 < sizeof(m.eco); ++i) {
-            const char c = texto[i];
-            m.eco[i] = (c < ' ' || c > '~') ? '?' : c;
-        }
-        m.eco[i] = '\0';
+        m.tipo = Tipo::Pedido;
+        m.bateria = 0;
         return m;
     }
 };
 
+// Texto da área do pedido (só ASCII), na caixa do pedido (fila de 1, com xQueueOverwrite).
+struct TextoPedido {
+    char texto[logica::PEDIDO_TEXTO_ECRA];
+};
+
 // Tudo o que chega à tarefa da ponte vindo das outras tarefas.
 struct AvisoPonte {
-    enum class Tipo : uint8_t { WifiLigado, WifiPerdido, Gesto };
+    enum class Tipo : uint8_t { WifiLigado, WifiPerdido, Gesto, FilaAudioCheia };
 
     Tipo tipo;
-    logica::Gesto gesto;
+    logica::Gesto gesto;  // Gesto: só os do botão principal
+    uint32_t captura;     // FilaAudioCheia
 
     static AvisoPonte deWifi(bool ligado) {
-        return {ligado ? Tipo::WifiLigado : Tipo::WifiPerdido, logica::Gesto::Nenhum};
+        return {ligado ? Tipo::WifiLigado : Tipo::WifiPerdido, logica::Gesto::Nenhum, 0};
     }
-    static AvisoPonte deGesto(logica::Gesto g) { return {Tipo::Gesto, g}; }
+    static AvisoPonte deGesto(logica::Gesto g) { return {Tipo::Gesto, g, 0}; }
+    static AvisoPonte deFilaCheia(uint32_t captura) {
+        return {Tipo::FilaAudioCheia, logica::Gesto::Nenhum, captura};
+    }
+};
+
+// Áudio: 16 kHz, mono, 16 bits (RF-DIS-03), em blocos de 100 ms.
+constexpr size_t AMOSTRAS_BLOCO = logica::AUDIO_TAXA / 10;  // 1600 amostras, 3200 bytes
+constexpr size_t BLOCOS_FILA_AUDIO = 20;                     // 2 s (regra 12)
+
+// Bloco gravado, da tarefa de áudio para a da ponte (fila em PSRAM). O último
+// de cada captura é um marcador Fim, sem dados.
+struct BlocoAudio {
+    enum class Tipo : uint8_t { Dados, Fim };
+
+    Tipo tipo;
+    uint16_t amostras;  // Dados: quantas de `dados` valem
+    uint16_t pico;      // Dados: maior valor absoluto, para o registo
+    uint32_t captura;
+    int16_t dados[AMOSTRAS_BLOCO];  // PCM s16le (o ESP32-S3 é little-endian)
+};
+
+// Ordens da ponte para a tarefa de áudio. Os buffers que o microfone enche
+// chegam por outra fila, só deles (ver tarefa_audio.cpp).
+struct EventoAudio {
+    enum class Tipo : uint8_t { Iniciar, Parar };
+
+    Tipo tipo;
+    uint32_t captura;
+
+    static EventoAudio iniciar(uint32_t captura) { return {Tipo::Iniciar, captura}; }
+    static EventoAudio parar(uint32_t captura) { return {Tipo::Parar, captura}; }
 };

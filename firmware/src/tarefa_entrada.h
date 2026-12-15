@@ -4,6 +4,8 @@
 
 #include "mensagens.h"
 
-// Os toques curtos no botão secundário vão também para a tarefa da ponte.
+// Os gestos do botão principal (carregar e largar) vão para a tarefa da ponte,
+// que decide se grava (RF-DIS-01, RF-DIS-02). Os do botão secundário só vão
+// para o registo série: o toque curto fica livre até à Fase 4.
 // Devolve false se não houver memória para a tarefa.
 bool iniciarTarefaEntrada(QueueHandle_t fila_ecra, QueueHandle_t fila_ponte);

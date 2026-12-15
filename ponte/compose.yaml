@@ -29,6 +29,10 @@ x-ponte-comum: &comum
     - &vol_vozes {type: bind, source: ./vozes, target: /app/ponte/vozes, read_only: true, bind: {create_host_path: false}}
     - &vol_trabalho {type: bind, source: ./trabalho, target: /trabalho, bind: {create_host_path: false}}
   read_only: true
+  # /tmp em memória: único sítio onde a ponte escreve o WAV temporário de cada
+  # pedido (~1 MB no máximo: 30,5 s de PCM 16 kHz mono 16 bits) e o JSON do
+  # whisper-cli; ambos apagados logo a seguir ao STT. Nunca vai áudio para
+  # disco permanente (docs/PROTOCOLO.md §8.3, regra 14; RF-ERR-03).
   tmpfs:
     - /tmp
   security_opt:

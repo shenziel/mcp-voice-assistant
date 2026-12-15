@@ -8,14 +8,32 @@ stt = "whispercpp"
 # "piper" | "falso"
 tts = "piper"
 
-[geral]
-# Língua usada quando o STT deteta uma língua que não é pt nem en (RF-PON-03).
-lingua_por_omissao = "pt"
+[stt]
+# Filtro de silêncio antes do STT (RF-PON-05, PROTOCOLO §8.3 regra 7). A ponte
+# divide o áudio em blocos de 100 ms e ignora os primeiros e os últimos 300 ms
+# (cliques do botão ao carregar e ao largar). Só chama o STT se pelo menos
+# `blocos_minimos` blocos tiverem RMS >= `energia_minima`; senão responde
+# "nao_percebi". Se, sem as pontas, sobrarem menos de `blocos_minimos` blocos
+# (pedidos curtos), contam todos.
+# energia_minima: RMS de um bloco, em amplitude s16 (0 a 32767); 0 desliga o
+# filtro. Medido na placa: ruído em silêncio ~510-750, fala 1000-19000.
+# blocos_minimos: inteiro >= 1 (3 = 0,3 s de fala).
+# A afinar com a linha de diagnóstico ("energia ... blocos_acima=N/M rms_100ms=[...]").
+energia_minima = 1500
+blocos_minimos = 3
+# Língua (RF-PON-03, PROTOCOLO §8.3 regra 8): se o STT detetar uma língua que
+# não seja pt nem en (p. ex. "olá" detetado como turco), a ponte transcreve de
+# novo o mesmo áudio com a língua forçada a `lingua_alternativa` e responde com
+# essa língua; se essa transcrição ficar vazia, "nao_percebi". As duas passagens
+# partilham o limite de 120 s do STT. Só "pt" ou "en".
+lingua_alternativa = "pt"
 
 [whispercpp]
 binario = "whisper-cli"
 modelo = "modelos/ggml-small.bin"
 threads = 4
+# Segundos até desistir do STT. O servidor usa no máximo 120 s (PROTOCOLO §8.3):
+# acima disso, ou se o STT falhar, responde "erro stt_falhou".
 tempo_limite = 120
 
 [piper]
@@ -40,7 +58,7 @@ texto = "Que horas são?"
 lingua = "pt"
 
 [servidor]
-# Servidor WebSocket da Fase 2 (docs/PROTOCOLO.md, RF-PON-01).
+# Servidor WebSocket (docs/PROTOCOLO.md v2, RF-PON-01). Usa o motor de STT de [motores].
 # Interface de escuta: "" = todas (IPv4 e IPv6); ou um IP concreto.
 escuta = ""
 porta = 8765

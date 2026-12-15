@@ -6,6 +6,7 @@ namespace {
 
 constexpr uint32_t PERIODO_LEITURA_MS = 10;
 constexpr uint32_t PERIODO_BATERIA_MS = 10000;
+constexpr uint32_t ESPERA_FILA_PONTE_MS = 20;
 
 QueueHandle_t fila_ponte = nullptr;
 
@@ -16,17 +17,30 @@ void enviar(QueueHandle_t fila, const MensagemEcra& mensagem) {
     }
 }
 
-void enviarGesto(QueueHandle_t fila, logica::Gesto gesto) {
+const char* nomeGesto(logica::Gesto gesto) {
+    switch (gesto) {
+        case logica::Gesto::PrincipalCarregado: return "botao A carregado";
+        case logica::Gesto::PrincipalLargado: return "botao A largado";
+        case logica::Gesto::SecundarioCurto: return "botao B curto";
+        case logica::Gesto::SecundarioLongo: return "botao B longo";
+        case logica::Gesto::Nenhum: break;
+    }
+    return "";
+}
+
+void tratarGesto(logica::Gesto gesto) {
     if (gesto == logica::Gesto::Nenhum) {
         return;
     }
-    enviar(fila, MensagemEcra::deGesto(gesto));
-    // Eco de teste da Fase 2. Sem esperar: um toque perdido não faz mal.
-    if (gesto == logica::Gesto::SecundarioCurto) {
-        const auto aviso = AvisoPonte::deGesto(gesto);
-        if (xQueueSend(fila_ponte, &aviso, 0) != pdTRUE) {
-            log_w("Fila da ponte cheia: gesto perdido");
-        }
+    log_i("Entrada: %s", nomeGesto(gesto));
+    if (gesto != logica::Gesto::PrincipalCarregado && gesto != logica::Gesto::PrincipalLargado) {
+        return;
+    }
+    // Um "largado" perdido deixava a gravação a correr até aos 30 s: espera um
+    // pouco por espaço (a tarefa da ponte esvazia a fila a cada 10 ms).
+    const auto aviso = AvisoPonte::deGesto(gesto);
+    if (xQueueSend(fila_ponte, &aviso, pdMS_TO_TICKS(ESPERA_FILA_PONTE_MS)) != pdTRUE) {
+        log_w("Fila da ponte cheia: gesto perdido");
     }
 }
 
@@ -41,8 +55,8 @@ void tarefaEntrada(void* parametro) {
         const uint32_t agora = millis();
 
         const auto gestos = detetor.atualizar(M5.BtnA.isPressed(), M5.BtnB.isPressed(), agora);
-        enviarGesto(fila_ecra, gestos.principal);
-        enviarGesto(fila_ecra, gestos.secundario);
+        tratarGesto(gestos.principal);
+        tratarGesto(gestos.secundario);
 
         if (agora - ultima_bateria_ms >= PERIODO_BATERIA_MS) {
             ultima_bateria_ms = agora;

@@ -1,8 +1,9 @@
-"""Protocolo dispositivo <-> ponte, versão 1 (docs/PROTOCOLO.md).
+"""Protocolo dispositivo <-> ponte, versão 2 (docs/PROTOCOLO.md).
 
 Só lógica pura, sem rede (RF-PON-01): constantes, códigos de fecho, validação
 das mensagens recebidas e construção das mensagens enviadas. O servidor
-(``servidor.py``) limita-se a ligar isto ao WebSocket.
+(``servidor.py``) limita-se a ligar isto ao WebSocket; o estado dos pedidos de
+áudio (secção 8) fica em ``pedidos.py``.
 
 O token nunca é incluído em mensagens de erro, ``repr`` nem exceções
 (RF-CFG-04, RF-CFG-08).
@@ -17,9 +18,10 @@ from dataclasses import dataclass, field
 from enum import IntEnum, StrEnum
 from typing import Any
 
-VERSAO_PROTOCOLO = 1
-VERSOES_SUPORTADAS = frozenset({VERSAO_PROTOCOLO})
-VERSAO_PONTE = "0.2.0"
+VERSAO_PROTOCOLO = 2
+# A v2 mudou o significado dos binários; a ponte aceita só a 2 (secção 5).
+VERSOES_SUPORTADAS = frozenset({2})
+VERSAO_PONTE = "0.3.0"
 
 PORTA_POR_OMISSAO = 8765
 CAMINHO_POR_OMISSAO = "/ws"
@@ -33,6 +35,21 @@ ID_MAX = 2**31 - 1
 TOKEN_MIN_CARACTERES = 32
 TOKEN_MAX_CARACTERES = 64  # o firmware guarda até 64 (secção 1)
 RE_DISPOSITIVO = re.compile(r"[a-z0-9-]{1,32}")
+
+# Pedidos de áudio (secção 8). Constantes do protocolo, não configuração.
+PEDIDO_MIN = 1
+PEDIDO_MAX = 2**31 - 1
+AUDIO_FORMATO = "pcm_s16le"
+AUDIO_TAXA = 16_000
+AUDIO_CANAIS = 1
+AUDIO_BYTES_AMOSTRA = 2
+AUDIO_MIN_BYTES = 16_000  # 0,5 s (RF-DIS-05)
+AUDIO_MAX_BYTES = 976_000  # 30,5 s (RF-DIS-04)
+TEMPO_SEM_BLOCOS = 5.0  # s sem blocos nem audio_fim durante a gravação (RF-ERR-03)
+TEMPO_STT_MAX = 120.0  # s entre audio_fim e a mensagem terminal (secção 8.3, regra 9)
+TRANSCRICAO_MAX_BYTES = 1024
+MOTIVOS_FIM = frozenset({"largado", "maximo"})
+ESTADO_A_TRANSCREVER = "a_transcrever"
 
 
 class Fecho(IntEnum):
@@ -59,6 +76,15 @@ class Codigo(StrEnum):
     NAO_AUTENTICADO = "nao_autenticado"
     TOKEN_INVALIDO = "token_invalido"
     VERSAO_INCOMPATIVEL = "versao_incompativel"
+    # De um pedido de áudio, sempre com o campo `pedido` (secção 8).
+    OCUPADO = "ocupado"
+    NAO_PERCEBI = "nao_percebi"
+    AUDIO_CURTO = "audio_curto"
+    AUDIO_LONGO = "audio_longo"
+    AUDIO_INVALIDO = "audio_invalido"
+    PEDIDO_INVALIDO = "pedido_invalido"
+    TEMPO_ESGOTADO = "tempo_esgotado"
+    STT_FALHOU = "stt_falhou"
 
 
 class ErroMensagem(Exception):
@@ -102,6 +128,41 @@ class Eco:
     id: int | None = None
 
 
+@dataclass(frozen=True)
+class AudioInicio:
+    """``audio_inicio``. ``formato``, ``taxa`` e ``canais`` ficam como vieram:
+    a verificação (``audio_invalido``, com o ``pedido``) é feita em ``pedidos.py``."""
+
+    pedido: int
+    formato: Any = None
+    taxa: Any = None
+    canais: Any = None
+    id: int | None = None
+
+    def formato_valido(self) -> bool:
+        return (
+            self.formato == AUDIO_FORMATO
+            and _e_inteiro(self.taxa) and self.taxa == AUDIO_TAXA
+            and _e_inteiro(self.canais) and self.canais == AUDIO_CANAIS
+        )
+
+
+@dataclass(frozen=True)
+class AudioFim:
+    pedido: int
+    motivo: str | None = None  # "largado" ou "maximo"; só para o log
+    id: int | None = None
+
+
+@dataclass(frozen=True)
+class AudioCancelar:
+    pedido: int
+    id: int | None = None
+
+
+Mensagem = Ping | Eco | AudioInicio | AudioFim | AudioCancelar
+
+
 # --------------------------------------------------------------- leitura ---
 
 def descodificar(texto: str) -> dict[str, Any]:
@@ -126,6 +187,18 @@ def extrair_id(msg: dict[str, Any]) -> int | None:
     valor = msg["id"]
     if not _e_inteiro(valor) or not 0 <= valor <= ID_MAX:
         raise ErroMensagem(Codigo.CAMPO_INVALIDO, "id inválido")
+    return int(valor)
+
+
+def extrair_pedido(msg: dict[str, Any], id_: int | None) -> int:
+    """``pedido`` obrigatório, inteiro de 1 a 2^31-1 (secção 5).
+
+    Sem um ``pedido`` válido não há a quem responder com o código do pedido,
+    por isso a falha é ``campo_invalido`` (erro da ligação).
+    """
+    valor = msg.get("pedido")
+    if not _e_inteiro(valor) or not PEDIDO_MIN <= valor <= PEDIDO_MAX:
+        raise ErroMensagem(Codigo.CAMPO_INVALIDO, "pedido em falta ou inválido", id_)
     return int(valor)
 
 
@@ -185,7 +258,7 @@ def ola_de_frame(frame: str | bytes, token_esperado: str) -> Ola:
     return validar_ola(msg, token_esperado)
 
 
-def validar_mensagem(msg: dict[str, Any]) -> Ping | Eco:
+def validar_mensagem(msg: dict[str, Any]) -> Mensagem:
     """Mensagem depois da autenticação. Levanta ``ErroMensagem``."""
     tipo = msg.get("tipo")
     if not isinstance(tipo, str):
@@ -207,6 +280,20 @@ def validar_mensagem(msg: dict[str, Any]) -> Ping | Eco:
                 Codigo.CAMPO_INVALIDO, f"texto com {n} bytes (de {ECO_MIN_BYTES} a {ECO_MAX_BYTES})", id_
             )
         return Eco(texto=texto, id=id_)
+    if tipo == "audio_inicio":
+        return AudioInicio(
+            pedido=extrair_pedido(msg, id_),
+            formato=msg.get("formato"), taxa=msg.get("taxa"), canais=msg.get("canais"), id=id_,
+        )
+    if tipo == "audio_fim":
+        motivo = msg.get("motivo")
+        # `motivo` é opcional e só serve para o log: um valor desconhecido é ignorado.
+        return AudioFim(
+            pedido=extrair_pedido(msg, id_),
+            motivo=motivo if isinstance(motivo, str) and motivo in MOTIVOS_FIM else None, id=id_,
+        )
+    if tipo == "audio_cancelar":
+        return AudioCancelar(pedido=extrair_pedido(msg, id_), id=id_)
     if tipo == "ola":
         raise ErroMensagem(Codigo.CAMPO_INVALIDO, "ola repetido numa ligação já autenticada", id_)
     raise ErroMensagem(Codigo.TIPO_DESCONHECIDO, "tipo desconhecido", id_)
@@ -239,25 +326,31 @@ def msg_eco(texto: str, id_: int | None = None) -> str:
     return _json(_com_id({"tipo": "eco", "texto": texto}, id_))
 
 
-def msg_erro(codigo: Codigo, mensagem: str | None = None, id_: int | None = None) -> str:
+def msg_erro(
+    codigo: Codigo, mensagem: str | None = None, id_: int | None = None, pedido: int | None = None,
+) -> str:
     dados: dict[str, Any] = {"tipo": "erro", "codigo": str(codigo)}
     if mensagem:
         dados["mensagem"] = mensagem
+    if pedido is not None:
+        dados["pedido"] = pedido
     return _json(_com_id(dados, id_))
 
 
-def responder(frame: str | bytes) -> str:
-    """Resposta a um frame recebido numa ligação já autenticada.
+def msg_estado(pedido: int, estado: str = ESTADO_A_TRANSCREVER) -> str:
+    return _json({"tipo": "estado", "pedido": pedido, "estado": estado})
 
-    Nunca fecha a ligação: erros de conteúdo dão ``erro`` e a ligação mantém-se
-    (secções 2 e 5). O limite de 4096 bytes é aplicado antes, pelo WebSocket.
+
+def msg_transcricao(pedido: int, texto: str, lingua: str) -> str:
+    """``texto`` já tem de vir limpo e com 1 a 1024 bytes (``pedidos.py``)."""
+    return _json({"tipo": "transcricao", "pedido": pedido, "texto": texto, "lingua": lingua})
+
+
+def ler_mensagem(frame: str) -> Mensagem:
+    """Frame de texto numa ligação já autenticada. Levanta ``ErroMensagem``.
+
+    Erros de conteúdo dão ``erro`` e a ligação mantém-se (secções 2 e 5). O
+    limite de 4096 bytes é aplicado antes, pelo WebSocket. Os frames binários
+    não passam por aqui: são áudio de um pedido (secção 8, ``pedidos.py``).
     """
-    if isinstance(frame, bytes):
-        return msg_erro(Codigo.BINARIO_NAO_SUPORTADO, "frames binários não suportados na versão 1")
-    try:
-        m = validar_mensagem(descodificar(frame))
-    except ErroMensagem as e:
-        return msg_erro(e.codigo, e.mensagem, e.id)
-    if isinstance(m, Ping):
-        return msg_pong(m.id)
-    return msg_eco(m.texto, m.id)
+    return validar_mensagem(descodificar(frame))

@@ -2,6 +2,9 @@
 
 - Valida o WAV de entrada (16 kHz, mono, 16 bits).
 - Transcrição vazia: responde "Não percebi" sem chamar o opencode (RF-PON-05).
+- Língua detetada que não seja pt/en: transcreve de novo com a língua forçada
+  a ``[stt].lingua_alternativa``; se essa ficar vazia (ou o motor devolver
+  outra língua), "Não percebi" (RF-PON-03, PROTOCOLO §8.3, regra 8).
 - Pede ao opencode que responda na língua detetada, de forma curta e adequada
   para ouvir (RF-PON-03, RF-PON-06).
 - Sintetiza a resposta com uma voz da mesma língua (RF-PON-07).
@@ -16,10 +19,10 @@ from pathlib import Path
 from typing import Literal, Protocol
 
 from .audio import validar_wav_entrada
-from .config import Config, Lingua
+from .config import LINGUAS, Config, Lingua
 from .motores import criar_stt, criar_tts
 from .opencode_cliente import ClienteOpencode, ErroOpencode, ErroTempoLimite
-from .stt.base import MotorSTT
+from .stt.base import MotorSTT, Transcricao
 from .tts.base import MotorTTS
 
 Estado = Literal["ok", "vazio", "tempo_limite", "falha_opencode"]
@@ -62,7 +65,7 @@ class Perguntador(Protocol):
 @dataclass(frozen=True)
 class Resultado:
     transcricao: str
-    lingua: Lingua
+    lingua: str  # pt/en; fora de pt/en só com estado "vazio" (língua da 2.ª passagem rejeitada)
     resposta: str
     estado: Estado
     wav_saida: Path
@@ -70,36 +73,52 @@ class Resultado:
 
 
 class Pipeline:
-    def __init__(self, stt: MotorSTT, tts: MotorTTS, opencode: Perguntador) -> None:
+    def __init__(
+        self, stt: MotorSTT, tts: MotorTTS, opencode: Perguntador, lingua_alternativa: Lingua = "pt",
+    ) -> None:
         self.stt = stt
         self.tts = tts
         self.opencode = opencode
+        self.lingua_alternativa: Lingua = lingua_alternativa
 
     @classmethod
     def de_config(cls, config: Config) -> Pipeline:
         """Cria os motores indicados na configuração (RF-PON-10)."""
-        return cls(criar_stt(config), criar_tts(config), ClienteOpencode(config.opencode))
+        return cls(criar_stt(config), criar_tts(config), ClienteOpencode(config.opencode),
+                   config.stt_opcoes.lingua_alternativa)
+
+    async def _transcrever(self, wav: Path) -> Transcricao:
+        """STT com a segunda passagem da regra 8 de §8.3 (RF-PON-03)."""
+        t = await self.stt.transcrever(wav)
+        if not t.texto.strip() or t.lingua in LINGUAS:
+            return t
+        forcada = self.lingua_alternativa
+        t2 = await self.stt.transcrever(wav, lingua=forcada)
+        if t2.lingua and t2.lingua != forcada:  # o motor não respeitou a língua forçada
+            return Transcricao("", t2.lingua)
+        return Transcricao(t2.texto, forcada)
 
     async def processar(self, wav_entrada: Path, wav_saida: Path) -> Resultado:
         validar_wav_entrada(wav_entrada)
-        t = await self.stt.transcrever(wav_entrada)
+        t = await self._transcrever(wav_entrada)
         texto = t.texto.strip()
 
-        if not texto:  # RF-PON-05
+        if not texto or t.lingua not in LINGUAS:  # RF-PON-05, RF-PON-03
             await self.tts.sintetizar(NAO_PERCEBI, "pt", wav_saida)
             return Resultado("", t.lingua, NAO_PERCEBI, "vazio", wav_saida)
+        lingua: Lingua = t.lingua  # type: ignore[assignment]
 
         estado: Estado = "ok"
         erro: str | None = None
         try:
-            resposta = await self.opencode.perguntar(construir_prompt(texto, t.lingua))
+            resposta = await self.opencode.perguntar(construir_prompt(texto, lingua))
         except ErroTempoLimite as e:  # RF-ERR-04
-            resposta, estado, erro = MENSAGEM_TEMPO_LIMITE[t.lingua], "tempo_limite", str(e)
+            resposta, estado, erro = MENSAGEM_TEMPO_LIMITE[lingua], "tempo_limite", str(e)
         except ErroOpencode as e:
-            resposta, estado, erro = MENSAGEM_FALHA[t.lingua], "falha_opencode", str(e)
+            resposta, estado, erro = MENSAGEM_FALHA[lingua], "falha_opencode", str(e)
 
-        await self.tts.sintetizar(resposta, t.lingua, wav_saida)  # RF-PON-07
-        return Resultado(texto, t.lingua, resposta, estado, wav_saida, erro)
+        await self.tts.sintetizar(resposta, lingua, wav_saida)  # RF-PON-07
+        return Resultado(texto, lingua, resposta, estado, wav_saida, erro)
 
 
 async def processar(

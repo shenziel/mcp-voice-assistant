@@ -20,9 +20,9 @@ static const char TOKEN[] = "0123456789abcdef0123456789abcdef0123456789abcdef012
 
 void test_ola_com_os_campos_exatos() {
     char buf[256];
-    const size_t n = logica::construirOla(buf, sizeof(buf), TOKEN, "m5s3-a1b2c3", "0.2.0");
-    const std::string esperado = std::string("{\"tipo\":\"ola\",\"versao\":1,\"token\":\"") + TOKEN +
-                                 "\",\"dispositivo\":\"m5s3-a1b2c3\",\"firmware\":\"0.2.0\"}";
+    const size_t n = logica::construirOla(buf, sizeof(buf), TOKEN, "m5s3-a1b2c3", "0.3.0");
+    const std::string esperado = std::string("{\"tipo\":\"ola\",\"versao\":2,\"token\":\"") + TOKEN +
+                                 "\",\"dispositivo\":\"m5s3-a1b2c3\",\"firmware\":\"0.3.0\"}";
     TEST_ASSERT_EQUAL_STRING(esperado.c_str(), buf);
     TEST_ASSERT_EQUAL_size_t(esperado.size(), n);
 }
@@ -30,7 +30,7 @@ void test_ola_com_os_campos_exatos() {
 void test_ola_sem_firmware_e_sem_espaco() {
     char buf[256];
     logica::construirOla(buf, sizeof(buf), "t", "m5s3-000000", nullptr);
-    TEST_ASSERT_EQUAL_STRING("{\"tipo\":\"ola\",\"versao\":1,\"token\":\"t\",\"dispositivo\":\"m5s3-000000\"}",
+    TEST_ASSERT_EQUAL_STRING("{\"tipo\":\"ola\",\"versao\":2,\"token\":\"t\",\"dispositivo\":\"m5s3-000000\"}",
                              buf);
     char pequeno[20];
     TEST_ASSERT_EQUAL_size_t(0, logica::construirOla(pequeno, sizeof(pequeno), TOKEN, "m5s3-a1b2c3", nullptr));
@@ -59,9 +59,9 @@ void test_eco_recusa_texto_vazio_ou_longo() {
 }
 
 void test_interpreta_mensagens_da_ponte() {
-    MensagemPonte m = ler("{\"tipo\":\"bem_vindo\",\"versao\":1,\"ponte\":\"0.2.0\"}");
+    MensagemPonte m = ler("{\"tipo\":\"bem_vindo\",\"versao\":2,\"ponte\":\"0.3.0\"}");
     confirmar(TipoMensagem::BemVindo, m);
-    TEST_ASSERT_EQUAL_INT32(1, m.versao);
+    TEST_ASSERT_EQUAL_INT32(2, m.versao);
 
     m = ler("{\"tipo\":\"pong\",\"id\":4}");
     confirmar(TipoMensagem::Pong, m);
@@ -123,6 +123,84 @@ void test_identificador_do_dispositivo() {
     TEST_ASSERT_FALSE(logica::formarDispositivo(mac, pequeno, sizeof(pequeno)));
 }
 
+
+// Exemplos de docs/PROTOCOLO.md, secção 5 (critério 8).
+void test_audio_inicio_fim_e_cancelar_como_no_protocolo() {
+    char buf[200];
+    TEST_ASSERT_EQUAL_size_t(
+        strlen("{\"tipo\":\"audio_inicio\",\"pedido\":12,\"formato\":\"pcm_s16le\",\"taxa\":16000,\"canais\":1}"),
+        logica::construirAudioInicio(buf, sizeof(buf), 12));
+    TEST_ASSERT_EQUAL_STRING(
+        "{\"tipo\":\"audio_inicio\",\"pedido\":12,\"formato\":\"pcm_s16le\",\"taxa\":16000,\"canais\":1}", buf);
+    logica::construirAudioFim(buf, sizeof(buf), 12, logica::MotivoFim::Largado);
+    TEST_ASSERT_EQUAL_STRING("{\"tipo\":\"audio_fim\",\"pedido\":12,\"motivo\":\"largado\"}", buf);
+    logica::construirAudioFim(buf, sizeof(buf), 12, logica::MotivoFim::Maximo);
+    TEST_ASSERT_EQUAL_STRING("{\"tipo\":\"audio_fim\",\"pedido\":12,\"motivo\":\"maximo\"}", buf);
+    logica::construirAudioFim(buf, sizeof(buf), 12);
+    TEST_ASSERT_EQUAL_STRING("{\"tipo\":\"audio_fim\",\"pedido\":12}", buf);
+    logica::construirAudioCancelar(buf, sizeof(buf), 2147483647);
+    TEST_ASSERT_EQUAL_STRING("{\"tipo\":\"audio_cancelar\",\"pedido\":2147483647}", buf);
+}
+
+void test_audio_recusa_pedido_invalido_ou_sem_espaco() {
+    char buf[200];
+    TEST_ASSERT_EQUAL_size_t(0, logica::construirAudioInicio(buf, sizeof(buf), 0));
+    TEST_ASSERT_EQUAL_size_t(0, logica::construirAudioFim(buf, sizeof(buf), -3));
+    TEST_ASSERT_EQUAL_size_t(0, logica::construirAudioCancelar(buf, sizeof(buf), 0));
+    char pequeno[30];
+    TEST_ASSERT_EQUAL_size_t(0, logica::construirAudioInicio(pequeno, sizeof(pequeno), 1));
+}
+
+void test_interpreta_estado_transcricao_e_erro_de_pedido() {
+    MensagemPonte m = ler("{\"tipo\":\"estado\",\"pedido\":12,\"estado\":\"a_transcrever\"}");
+    confirmar(TipoMensagem::Estado, m);
+    TEST_ASSERT_EQUAL_INT32(12, m.pedido);
+
+    m = ler("{\"tipo\":\"transcricao\",\"pedido\":12,\"texto\":\"Que horas s\xc3\xa3o?\",\"lingua\":\"pt\"}");
+    confirmar(TipoMensagem::Transcricao, m);
+    TEST_ASSERT_EQUAL_INT32(12, m.pedido);
+    TEST_ASSERT_EQUAL_STRING("Que horas s\xc3\xa3o?", m.texto);
+    TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(logica::Lingua::Pt), static_cast<uint8_t>(m.lingua));
+
+    m = ler("{\"tipo\":\"transcricao\",\"pedido\":3,\"texto\":\"What time is it?\",\"lingua\":\"en\"}");
+    TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(logica::Lingua::En), static_cast<uint8_t>(m.lingua));
+
+    m = ler("{\"tipo\":\"erro\",\"pedido\":12,\"codigo\":\"nao_percebi\"}");
+    confirmar(TipoMensagem::Erro, m);
+    TEST_ASSERT_EQUAL_INT32(12, m.pedido);
+    TEST_ASSERT_EQUAL_STRING("nao_percebi", m.codigo);
+
+    // Erro da ligação: sem `pedido`.
+    m = ler("{\"tipo\":\"erro\",\"codigo\":\"campo_invalido\",\"mensagem\":\"x\"}");
+    confirmar(TipoMensagem::Erro, m);
+    TEST_ASSERT_EQUAL_INT32(logica::SEM_PEDIDO, m.pedido);
+}
+
+void test_transcricao_com_1024_bytes_cabe() {
+    const std::string texto(1024, 'a');
+    const std::string json = "{\"tipo\":\"transcricao\",\"pedido\":1,\"texto\":\"" + texto + "\",\"lingua\":\"pt\"}";
+    MensagemPonte m = ler(json.c_str());
+    confirmar(TipoMensagem::Transcricao, m);
+    TEST_ASSERT_EQUAL_size_t(1024, strlen(m.texto));
+    const std::string longo = "{\"tipo\":\"transcricao\",\"pedido\":1,\"texto\":\"" + std::string(1025, 'a') +
+                              "\",\"lingua\":\"pt\"}";
+    confirmar(TipoMensagem::Invalida, ler(longo.c_str()));
+}
+
+void test_rejeita_mensagens_de_pedido_invalidas() {
+    confirmar(TipoMensagem::Invalida, ler("{\"tipo\":\"estado\",\"estado\":\"a_transcrever\"}"));
+    confirmar(TipoMensagem::Invalida, ler("{\"tipo\":\"estado\",\"pedido\":0,\"estado\":\"a_transcrever\"}"));
+    confirmar(TipoMensagem::Invalida, ler("{\"tipo\":\"estado\",\"pedido\":1}"));
+    confirmar(TipoMensagem::Invalida, ler("{\"tipo\":\"transcricao\",\"pedido\":1,\"texto\":\"\",\"lingua\":\"pt\"}"));
+    confirmar(TipoMensagem::Invalida, ler("{\"tipo\":\"transcricao\",\"pedido\":1,\"texto\":\"x\",\"lingua\":\"sv\"}"));
+    confirmar(TipoMensagem::Invalida, ler("{\"tipo\":\"transcricao\",\"pedido\":1,\"texto\":\"x\"}"));
+    confirmar(TipoMensagem::Invalida, ler("{\"tipo\":\"transcricao\",\"pedido\":2147483648,\"texto\":\"x\",\"lingua\":\"pt\"}"));
+    confirmar(TipoMensagem::Invalida, ler("{\"tipo\":\"erro\",\"codigo\":\"ocupado\",\"pedido\":-1}"));
+    confirmar(TipoMensagem::Invalida, ler("{\"tipo\":\"erro\",\"codigo\":\"ocupado\",\"pedido\":1.5}"));
+    // Um estado que esta versão não conhece ignora-se.
+    confirmar(TipoMensagem::Desconhecida, ler("{\"tipo\":\"estado\",\"pedido\":1,\"estado\":\"a_pensar\"}"));
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_ola_com_os_campos_exatos);
@@ -135,5 +213,10 @@ int main() {
     RUN_TEST(test_fecho_anunciado_por_erro);
     RUN_TEST(test_tamanho_do_token);
     RUN_TEST(test_identificador_do_dispositivo);
+    RUN_TEST(test_audio_inicio_fim_e_cancelar_como_no_protocolo);
+    RUN_TEST(test_audio_recusa_pedido_invalido_ou_sem_espaco);
+    RUN_TEST(test_interpreta_estado_transcricao_e_erro_de_pedido);
+    RUN_TEST(test_transcricao_com_1024_bytes_cabe);
+    RUN_TEST(test_rejeita_mensagens_de_pedido_invalidas);
     return UNITY_END();
 }

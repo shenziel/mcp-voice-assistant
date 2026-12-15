@@ -1,7 +1,8 @@
 """Servidor WebSocket em localhost (RF-PON-01, RF-CFG-04, RF-CFG-05, RF-CFG-08).
 
-Cobre os critérios de aceitação da Fase 2 (docs/PROTOCOLO.md §2 a §7), com
-tempos reduzidos por configuração. Sem pytest-asyncio: cada teste corre o seu
+Cobre os critérios de aceitação da Fase 2 (docs/PROTOCOLO.md §2 a §7, agora
+na versão 2), com tempos reduzidos por configuração. Os pedidos de áudio da
+Fase 3 (§8) estão em ``test_servidor_audio.py``. Sem pytest-asyncio: cada teste corre o seu
 cenário com ``asyncio.run``.
 """
 
@@ -21,7 +22,7 @@ from websockets.asyncio.client import ClientConnection
 from websockets.asyncio.client import connect as _connect
 from websockets.exceptions import ConnectionClosed, InvalidStatus
 
-from ponte.config import ConfigServidor
+from ponte.config import Config, ConfigServidor
 from ponte.rede import analisar_redes
 from ponte.servidor import ServidorPonte
 
@@ -40,7 +41,7 @@ def correr(cenario: Callable[[], Awaitable[None]]) -> None:
 
 @asynccontextmanager
 async def ponte(**alteracoes: Any) -> AsyncIterator[str]:
-    srv = ServidorPonte(replace(BASE, **alteracoes), TOKEN)
+    srv = ServidorPonte(Config(stt="falso", servidor=replace(BASE, **alteracoes)), TOKEN)
     await srv.iniciar()
     try:
         yield f"ws://127.0.0.1:{srv.porta}"
@@ -57,7 +58,7 @@ def connect(url: str, **kw: Any) -> Any:
     return _connect(url, logger=_log_cliente, **kw)
 
 
-def _ola(token: str | None = TOKEN, versao: Any = 1, dispositivo: str = "m5s3-a1b2c3") -> str:
+def _ola(token: str | None = TOKEN, versao: Any = 2, dispositivo: str = "m5s3-a1b2c3") -> str:
     # Token primeiro: o websockets trunca os frames no log DEBUG, e um token no
     # fim do JSON esconderia uma fuga.
     m: dict[str, Any] = {} if token is None else {"token": token}
@@ -98,7 +99,7 @@ def test_ola_valido_recebe_bem_vindo() -> None:
         async with ponte() as url, connect(f"{url}/ws") as ws:
             await ws.send(_ola())
             r = await receber(ws)
-            assert r["tipo"] == "bem_vindo" and r["versao"] == 1 and isinstance(r.get("ponte"), str)
+            assert r["tipo"] == "bem_vindo" and r["versao"] == 2 and isinstance(r.get("ponte"), str)
     correr(cenario)
 
 
@@ -132,10 +133,12 @@ def test_token_valido_nunca_aparece_no_log(caplog: pytest.LogCaptureFixture) -> 
 
 # ------------------------------------------------------------- critério 3 ---
 
-def test_versao_2_fecha_4002() -> None:
+@pytest.mark.parametrize("versao", [1, 3])
+def test_versao_nao_suportada_fecha_4002(versao: int) -> None:
+    """Fase 3, critério 1: a ponte aceita só a versão 2 (PROTOCOLO §5)."""
     async def cenario() -> None:
         async with ponte() as url, connect(f"{url}/ws") as ws:
-            await ws.send(_ola(versao=2))
+            await ws.send(_ola(versao=versao))
             assert (await receber(ws))["codigo"] == "versao_incompativel"
             assert await fecho(ws) == 4002
     correr(cenario)
@@ -184,10 +187,10 @@ def test_eco_ping_e_texto_longo() -> None:
 # ------------------------------------------------------------- critério 5 ---
 
 def test_binario_e_json_invalido_mantem_ligacao() -> None:
+    """v2: um binário fora de pedido é descartado sem resposta (PROTOCOLO §2)."""
     async def cenario() -> None:
         async with ponte() as url, autenticado(url) as ws:
             await ws.send(b"\x00" * 64)
-            assert (await receber(ws))["codigo"] == "binario_nao_suportado"
             await ws.send("isto não é json")
             assert (await receber(ws))["codigo"] == "json_invalido"
             await ws.send('{"tipo":"eco","texto":"ainda aqui"}')
@@ -308,7 +311,7 @@ def test_limite_de_ligacoes_da_503() -> None:
 
 def test_parar_fecha_com_1001() -> None:
     async def cenario() -> None:
-        srv = ServidorPonte(replace(BASE, tempo_inativo=5), TOKEN)
+        srv = ServidorPonte(Config(stt="falso", servidor=replace(BASE, tempo_inativo=5)), TOKEN)
         await srv.iniciar()
         async with autenticado(f"ws://127.0.0.1:{srv.porta}") as ws:
             await srv.parar()
@@ -334,7 +337,7 @@ def test_ola_com_token_surrogate_fecha_4001() -> None:
     """RF-CFG-04, PROTOCOLO §7: token inválido dá `erro token_invalido` e 4001."""
     async def cenario() -> None:
         async with ponte() as url, connect(f"{url}/ws") as ws:
-            await ws.send('{"tipo":"ola","versao":1,"token":"\\ud800","dispositivo":"m5s3-a1b2c3"}')
+            await ws.send('{"tipo":"ola","versao":2,"token":"\\ud800","dispositivo":"m5s3-a1b2c3"}')
             assert (await receber(ws))["codigo"] == "token_invalido"
             assert await fecho(ws) == 4001
     correr(cenario)
@@ -347,7 +350,7 @@ def test_firmware_no_log_nao_injeta_linhas(caplog: pytest.LogCaptureFixture) -> 
 
     async def cenario() -> None:
         async with ponte() as url, connect(f"{url}/ws") as ws:
-            await ws.send(json.dumps({"token": TOKEN, "tipo": "ola", "versao": 1,
+            await ws.send(json.dumps({"token": TOKEN, "tipo": "ola", "versao": 2,
                                       "dispositivo": "m5s3-a1b2c3", "firmware": firmware}))
             assert (await receber(ws))["tipo"] == "bem_vindo"
     correr(cenario)
@@ -368,7 +371,7 @@ def test_erro_inesperado_fecha_1011_sem_conteudo_no_log(
     def rebenta(frame: str | bytes) -> str:
         raise RuntimeError(f"{frame!r} {TOKEN}")
 
-    monkeypatch.setattr("ponte.servidor.protocolo.responder", rebenta)
+    monkeypatch.setattr("ponte.servidor.protocolo.ler_mensagem", rebenta)
 
     async def cenario() -> None:
         async with ponte() as url, autenticado(url) as ws:

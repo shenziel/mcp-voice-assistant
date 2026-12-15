@@ -1,9 +1,17 @@
-// Ligação WebSocket à ponte (docs/PROTOCOLO.md; RF-PON-01, RF-CFG-01, RF-CFG-02,
-// RF-CFG-04, RF-ERR-02). Única tarefa que usa o cliente WebSocket e o mDNS.
+// Ligação WebSocket à ponte e pedidos de áudio (docs/PROTOCOLO.md v2; RF-PON-01,
+// RF-CFG-01, RF-CFG-02, RF-CFG-04, RF-ERR-02, RF-DIS-01 a RF-DIS-05, RF-DIS-07,
+// RF-ERR-03). Única tarefa que usa o cliente WebSocket e o mDNS.
 #pragma once
 
 #include "mensagens.h"
 
-// `fila_ponte` recebe AvisoPonte das tarefas Wi-Fi e entrada.
+struct FilasPonte {
+    QueueHandle_t ecra;          // MensagemEcra para a tarefa do ecrã
+    QueueHandle_t caixa_pedido;  // TextoPedido (1 lugar, xQueueOverwrite)
+    QueueHandle_t ponte;         // AvisoPonte das tarefas Wi-Fi, entrada e áudio
+    QueueHandle_t blocos;        // BlocoAudio da tarefa de áudio
+    QueueHandle_t audio;         // EventoAudio para a tarefa de áudio
+};
+
 // Devolve false se não houver memória para a tarefa.
-bool iniciarTarefaPonte(QueueHandle_t fila_ecra, QueueHandle_t fila_ponte);
+bool iniciarTarefaPonte(const FilasPonte& filas);

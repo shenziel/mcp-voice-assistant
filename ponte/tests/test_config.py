@@ -28,6 +28,7 @@ def test_exemplo_carrega_com_valores_esperados(tmp_path: Path) -> None:
     assert (c.stt, c.tts) == ("whispercpp", "piper")
     assert c.opencode.tempo_limite == 60
     assert c.opencode.palavra_passe is None
+    assert c.stt_opcoes.lingua_alternativa == "pt"
     assert set(c.piper.vozes) == {"pt", "en"}
     assert c.whispercpp.modelo.is_absolute()
 
@@ -76,3 +77,61 @@ def test_tempo_limite_invalido(tmp_path: Path) -> None:
 
 def test_ler_env_inexistente(tmp_path: Path) -> None:
     assert ler_env(tmp_path / ".env") == {}
+
+
+# ------------------------------------------------ [stt] (RF-PON-05) ---
+
+def test_stt_por_omissao(tmp_path: Path) -> None:
+    o = carregar_config(_toml(tmp_path, "")).stt_opcoes
+    assert (o.energia_minima, o.blocos_minimos, o.lingua_alternativa) == (1500, 3, "pt")
+
+
+@pytest.mark.parametrize("valor", ["pt", "en"])
+def test_lingua_alternativa_valida(tmp_path: Path, valor: str) -> None:
+    """RF-PON-03, §8.3.8."""
+    c = carregar_config(_toml(tmp_path, f'[stt]\nlingua_alternativa = "{valor}"\n'))
+    assert c.stt_opcoes.lingua_alternativa == valor
+
+
+@pytest.mark.parametrize("valor", ['"tr"', '"PT"', '""', '"auto"', "1", "true", '["pt"]', "{ a = 1 }"])
+def test_lingua_alternativa_invalida(tmp_path: Path, valor: str) -> None:
+    with pytest.raises(ErroConfig, match=r"\[stt\]\.lingua_alternativa"):
+        carregar_config(_toml(tmp_path, f"[stt]\nlingua_alternativa = {valor}\n"))
+
+
+@pytest.mark.parametrize("valor", ["0", "250", "12.5", "32767"])
+def test_energia_minima_valida(tmp_path: Path, valor: str) -> None:
+    c = carregar_config(_toml(tmp_path, f"[stt]\nenergia_minima = {valor}\n"))
+    assert c.stt_opcoes.energia_minima == float(valor)
+
+
+@pytest.mark.parametrize("valor", ["-1", "40000", '"alta"', "true", "nan"])
+def test_energia_minima_invalida(tmp_path: Path, valor: str) -> None:
+    with pytest.raises(ErroConfig, match=r"\[stt\]\.energia_minima"):
+        carregar_config(_toml(tmp_path, f"[stt]\nenergia_minima = {valor}\n"))
+
+
+@pytest.mark.parametrize("valor", ["1", "3", "50"])
+def test_blocos_minimos_valido(tmp_path: Path, valor: str) -> None:
+    c = carregar_config(_toml(tmp_path, f"[stt]\nblocos_minimos = {valor}\n"))
+    assert c.stt_opcoes.blocos_minimos == int(valor)
+
+
+@pytest.mark.parametrize("valor", ["0", "-1", "true", "false", '"3"', "3.0", "2.5"])
+def test_blocos_minimos_invalido(tmp_path: Path, valor: str) -> None:
+    with pytest.raises(ErroConfig, match=r"\[stt\]\.blocos_minimos"):
+        carregar_config(_toml(tmp_path, f"[stt]\nblocos_minimos = {valor}\n"))
+
+
+def test_stt_tem_de_ser_tabela(tmp_path: Path) -> None:
+    with pytest.raises(ErroConfig, match=r"\[stt\]"):
+        carregar_config(_toml(tmp_path, 'stt = "x"\n'))
+
+
+def test_lingua_por_omissao_obsoleta_e_ignorada_com_aviso(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """RF-PON-03: a chave antiga não parte configurações existentes."""
+    c = carregar_config(_toml(tmp_path, '[geral]\nlingua_por_omissao = "pt"\n'))
+    assert not hasattr(c, "lingua_por_omissao")
+    assert "lingua_por_omissao" in caplog.text

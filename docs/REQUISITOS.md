@@ -143,3 +143,12 @@ Estes valores são pontos de partida razoáveis; ajusta-os depois dos primeiros 
 | Ponte fecha por inatividade | 45 s sem mensagens | RF-ERR-02 |
 | Tempo limite de uma tentativa de ligação à ponte | 10 s (resolução mDNS: 2 s) | RF-ERR-02, RF-CFG-01 |
 | Esperas entre tentativas de ligação à ponte | 1, 2, 4, 8, 16, 30 s (máximo 30 s; 30 s logo após token ou versão inválidos) | RF-ERR-02 |
+| Pré-buffer local antes de enviar o pedido | 0,5 s (igual à duração mínima; nada é enviado antes) | RF-DIS-05 |
+| Tamanho dos blocos de áudio | 100 ms (3200 bytes, PCM 16 kHz mono 16 bits) | RF-DIS-03 |
+| Ponte descarta o pedido sem blocos | 5 s sem blocos nem fim durante a gravação | RF-ERR-03 |
+| Tempo limite do STT na ponte | 120 s depois do fim da gravação | RF-PON-02 |
+| Espera do dispositivo pela transcrição | 130 s depois do fim da gravação | RF-DIS-07 |
+| Energia mínima de um bloco de 100 ms com fala (`[stt].energia_minima`) | RMS 1500 (medido na placa a 2026-12-14: silêncio ~510–750, fala 1000–19000) | RF-PON-05 |
+| Blocos com fala necessários para chamar o STT (`[stt].blocos_minimos`) | 3 (= 0,3 s de fala) | RF-PON-05 |
+| Áudio ignorado no cálculo da energia | 300 ms no início e 300 ms no fim (cliques do botão ao carregar e ao largar) | RF-PON-05 |
+| Língua da segunda transcrição quando a deteção dá uma língua fora de `pt`/`en` (`[stt].lingua_alternativa`) | `pt` | RF-PON-03 |

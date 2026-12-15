@@ -1,4 +1,4 @@
-"""Anúncio mDNS sem rede (RF-CFG-01, docs/PROTOCOLO.md §1)."""
+"""Anúncio mDNS sem rede (RF-CFG-01, docs/PROTOCOLO.md v2 §1: TXT versao=2)."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ def test_service_info_do_protocolo() -> None:
     assert info.name == f"{NOME_INSTANCIA}._ponte-voz._tcp.local." == "Ponte de voz._ponte-voz._tcp.local."
     assert info.server == "ponte.local."
     assert info.port == 8765
-    assert info.properties == {b"versao": b"1", b"caminho": b"/ws"}
+    assert info.properties == {b"versao": b"2", b"caminho": b"/ws"}
     assert info.parsed_addresses() == ["192.168.1.20"]
 
 

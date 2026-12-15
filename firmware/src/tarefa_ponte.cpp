@@ -3,6 +3,7 @@
 #include <Arduino.h>
 #include <ESPmDNS.h>
 #include <WebSocketsClient.h>
+#include <esp_heap_caps.h>
 #include <esp_mac.h>
 
 #include "config_ponte.h"
@@ -13,8 +14,9 @@ constexpr uint32_t PERIODO_VERIFICACAO_MS = 10;  // ritmo de ws.loop()
 constexpr uint32_t LIMITE_MDNS_MS = 2000;
 constexpr char NOME_MDNS[] = "ponte";  // ponte.local
 constexpr char CAMINHO[] = "/ws";
-constexpr char VERSAO_FIRMWARE[] = "0.2.0";
-constexpr size_t TAMANHO_ENVIO = 384;  // cabe um eco de 256 bytes com escapes simples
+constexpr char VERSAO_FIRMWARE[] = "0.3.0";
+constexpr size_t TAMANHO_ENVIO = 384;  // o maior é o ola, com um token de 64
+constexpr uint32_t ESPERA_FILA_AUDIO_MS = 100;
 
 // A links2004/WebSockets 2.7.3 não avisa quando a ligação TCP falha: chama
 // connectFailedCb(), que está vazia, sem WStype_DISCONNECTED, e volta a tentar
@@ -34,40 +36,149 @@ public:
 
 // Estado da tarefa. Só esta tarefa lhe toca (os callbacks da biblioteca
 // correm dentro de ws.loop() e ws.disconnect(), isto é, nesta tarefa).
-QueueHandle_t fila_ecra = nullptr;
-QueueHandle_t fila_ponte = nullptr;
+FilasPonte filas;
 ClientePonte ws;
 logica::MaquinaPonte maquina;
+logica::MaquinaPedido pedido;
+// Lugares para os blocos do pré-buffer (PSRAM). O bloco recebido vai sempre
+// para o lugar pedido.proximoIndice() % PEDIDO_PENDENTES_MAX.
+BlocoAudio* lugares = nullptr;
+uint32_t bytes_enviados = 0;  // do pedido em curso, para o registo
+uint16_t pico_pedido = 0;
+uint32_t versao_ecra_pedido = 0;
 ConfigPonte config;
 char dispositivo[logica::TAMANHO_DISPOSITIVO];
 bool mdns_iniciado = false;
 bool a_desligar = false;    // ignora os eventos que nós próprios provocamos
 uint16_t fecho_anunciado = logica::FECHO_DESCONHECIDO;
 uint32_t tentativa = 0;
-int32_t contador_eco = 0;
 int32_t contador_ping = 0;
 
 void tratar(const logica::EventoPonte& evento);
 
 void mostrar(const MensagemEcra& mensagem) {
     // Espera por espaço: um estado perdido deixaria o ecrã errado.
-    xQueueSend(fila_ecra, &mensagem, portMAX_DELAY);
+    xQueueSend(filas.ecra, &mensagem, portMAX_DELAY);
+}
+
+// Manda o texto da área do pedido ao ecrã, se mudou (secção 8.4).
+void mostrarPedido() {
+    if (pedido.versaoEcra() == versao_ecra_pedido) {
+        return;
+    }
+    versao_ecra_pedido = pedido.versaoEcra();
+    // textoEcra() aponta para um char[PEDIDO_TEXTO_ECRA], o tamanho de TextoPedido.
+    static_assert(sizeof(TextoPedido) == logica::PEDIDO_TEXTO_ECRA, "a caixa copia o texto inteiro");
+    xQueueOverwrite(filas.caixa_pedido, pedido.textoEcra());
+    mostrar(MensagemEcra::dePedido());
 }
 
 const char* nomeOrigem(logica::OrigemEndereco origem) {
     return origem == logica::OrigemEndereco::Mdns ? "via mDNS" : "via NVS";
 }
 
-void enviar(const char* json, size_t tamanho) {
+bool enviar(const char* json, size_t tamanho) {
     if (tamanho == 0 || !ws.sendTXT(json, tamanho)) {
         log_w("Ponte: envio falhou");
+        return false;
+    }
+    return true;
+}
+
+void ordemAudio(const EventoAudio& ordem) {
+    if (xQueueSend(filas.audio, &ordem, pdMS_TO_TICKS(ESPERA_FILA_AUDIO_MS)) != pdTRUE) {
+        log_e("Pedido: fila da tarefa de audio cheia, ordem perdida");
     }
 }
 
-void enviarEco(const char* texto, int32_t id) {
-    char json[TAMANHO_ENVIO];
-    enviar(json, logica::construirEco(json, sizeof(json), texto, id));
-    log_i("Ponte: eco enviado \"%s\"", texto);
+const char* nomeMotivo(logica::MotivoFim motivo) {
+    switch (motivo) {
+        case logica::MotivoFim::Largado: return "largado";
+        case logica::MotivoFim::Maximo: return "maximo";
+        case logica::MotivoFim::Nenhum: break;
+    }
+    return "-";
+}
+
+// Executa por ordem as ações da máquina do pedido. Se um envio falhar, para
+// (nunca envia áudio com falhas no meio) e cancela o pedido (regra 12).
+void executarPedido(const logica::AcoesPedido& acoes) {
+    using Tipo = logica::AcaoPedido::Tipo;
+    for (size_t i = 0; i < acoes.n; ++i) {
+        const logica::AcaoPedido& a = acoes.itens[i];
+        char json[TAMANHO_ENVIO];
+        bool enviado = true;
+        switch (a.tipo) {
+            case Tipo::IniciarCaptura:
+                bytes_enviados = 0;
+                pico_pedido = 0;
+                log_i("Pedido: a gravar (captura %lu)", static_cast<unsigned long>(a.captura));
+                ordemAudio(EventoAudio::iniciar(a.captura));
+                break;
+            case Tipo::PararCaptura:
+                ordemAudio(EventoAudio::parar(a.captura));
+                break;
+            case Tipo::EnviarInicio:
+                log_i("Pedido %ld: audio_inicio", static_cast<long>(a.pedido));
+                enviado = enviar(json, logica::construirAudioInicio(json, sizeof(json), a.pedido));
+                break;
+            case Tipo::EnviarBloco: {
+                BlocoAudio& bloco = lugares[a.indice % logica::PEDIDO_PENDENTES_MAX];
+                const size_t bytes = a.amostras * logica::AUDIO_BYTES_AMOSTRA;
+                // A biblioteca não altera o buffer: blocos grandes vão com máscara
+                // nula e os pequenos (< 1400 bytes) são copiados antes.
+                enviado = ws.sendBIN(reinterpret_cast<const uint8_t*>(bloco.dados), bytes);
+                if (enviado) {
+                    bytes_enviados += bytes;
+                }
+                break;
+            }
+            case Tipo::EnviarFim:
+                log_i("Pedido %ld: audio_fim (%s), %lu bytes enviados (%lu ms), pico %u",
+                      static_cast<long>(a.pedido), nomeMotivo(a.motivo),
+                      static_cast<unsigned long>(bytes_enviados),
+                      static_cast<unsigned long>(bytes_enviados / (logica::AUDIO_BYTES_AMOSTRA *
+                                                                   logica::AUDIO_TAXA / 1000)),
+                      pico_pedido);
+                enviado = enviar(json, logica::construirAudioFim(json, sizeof(json), a.pedido, a.motivo));
+                break;
+            case Tipo::EnviarCancelar:
+                // Sem resposta da ponte; se falhar, a ligação está a cair e a
+                // ponte descarta o pedido ao fechar.
+                log_i("Pedido %ld: audio_cancelar (%lu bytes enviados)", static_cast<long>(a.pedido),
+                      static_cast<unsigned long>(bytes_enviados));
+                enviar(json, logica::construirAudioCancelar(json, sizeof(json), a.pedido));
+                break;
+        }
+        if (!enviado) {
+            log_w("Pedido %ld: envio falhou, pedido descartado", static_cast<long>(a.pedido));
+            executarPedido(pedido.envioFalhou(millis()));
+            return;
+        }
+    }
+}
+
+void tratarBlocos() {
+    for (;;) {
+        BlocoAudio* destino = &lugares[pedido.proximoIndice() % logica::PEDIDO_PENDENTES_MAX];
+        if (xQueueReceive(filas.blocos, destino, 0) != pdTRUE) {
+            return;
+        }
+        if (destino->tipo == BlocoAudio::Tipo::Fim) {
+            const bool no_pre_buffer =
+                pedido.aGravar() && pedido.amostras() < logica::PEDIDO_PRE_BUFFER_AMOSTRAS;
+            executarPedido(pedido.capturaTerminada(destino->captura, millis()));
+            if (no_pre_buffer && pedido.livre()) {
+                log_i("Pedido: gravacao curta (%lu amostras), descartada sem enviar nada",
+                      static_cast<unsigned long>(pedido.amostras()));
+            }
+            continue;
+        }
+        if (destino->captura == pedido.captura() && destino->pico > pico_pedido) {
+            pico_pedido = destino->pico;
+        }
+        executarPedido(pedido.bloco(destino->captura, destino->amostras, millis()));
+    }
 }
 
 void desligarWs() {
@@ -146,6 +257,18 @@ void executar(const logica::AcaoPonte& acao) {
 void acompanhar() {
     static logica::EstadoPonte mostrado = logica::EstadoPonte::SemWifi;
     static bool estava_a_esperar = false;
+    static bool estava_ligada = false;
+
+    // Regra 11 (RF-ERR-03): qualquer saída de "ligada" (fecho, keepalive, Wi-Fi)
+    // descarta o pedido em curso, sem envios.
+    if (estava_ligada && !maquina.ligada()) {
+        estava_ligada = false;
+        if (!pedido.livre()) {
+            log_w("Pedido %ld: ligacao perdida, pedido descartado", static_cast<long>(pedido.pedido()));
+        }
+        executarPedido(pedido.ligacaoPerdida(millis()));
+    }
+    estava_ligada = maquina.ligada();
 
     if (maquina.estado() != mostrado) {
         mostrado = maquina.estado();
@@ -164,21 +287,38 @@ void tratar(const logica::EventoPonte& evento) {
 }
 
 void tratarTexto(const char* json, size_t tamanho) {
-    const logica::MensagemPonte m = logica::interpretarMensagem(json, tamanho);
+    // Estática: com a transcrição tem mais de 1 KB, e só esta tarefa a usa.
+    static logica::MensagemPonte m;
+    m = logica::interpretarMensagem(json, tamanho);
+    bool do_pedido = false;
     switch (m.tipo) {
         case logica::TipoMensagem::BemVindo:
             log_i("Ponte: bem_vindo (versao %ld)", static_cast<long>(m.versao));
             break;
         case logica::TipoMensagem::Eco:
-            log_i("Ponte: eco recebido \"%s\"", m.texto);
-            mostrar(MensagemEcra::deEco(m.texto));
+            log_i("Ponte: eco recebido (%u bytes)", static_cast<unsigned>(strlen(m.texto)));
             break;
         case logica::TipoMensagem::Erro:
-            log_w("Ponte: erro '%s'", m.codigo);
+            if (m.pedido != logica::SEM_PEDIDO) {
+                log_w("Pedido %ld: erro '%s'", static_cast<long>(m.pedido), m.codigo);
+                do_pedido = true;
+            } else {
+                log_w("Ponte: erro '%s'", m.codigo);
+            }
             // Antes de bem_vindo, o erro anuncia o código do fecho que vem a seguir.
             if (!maquina.ligada()) {
                 fecho_anunciado = logica::fechoAnunciadoPorErro(m.codigo);
             }
+            break;
+        case logica::TipoMensagem::Estado:
+            log_i("Pedido %ld: a transcrever", static_cast<long>(m.pedido));
+            do_pedido = true;
+            break;
+        case logica::TipoMensagem::Transcricao:
+            // O texto não vai para o registo, só o tamanho e a língua.
+            log_i("Pedido %ld: transcricao (%s, %u bytes)", static_cast<long>(m.pedido),
+                  m.lingua == logica::Lingua::En ? "en" : "pt", static_cast<unsigned>(strlen(m.texto)));
+            do_pedido = true;
             break;
         case logica::TipoMensagem::Pong:
             break;
@@ -190,10 +330,15 @@ void tratarTexto(const char* json, size_t tamanho) {
             break;
     }
 
-    const bool estava_ligada = maquina.ligada();
     tratar(logica::EventoPonte::mensagemRecebida(m.tipo));
-    if (!estava_ligada && maquina.ligada()) {
-        enviarEco("ola", logica::SEM_ID);  // eco de teste da Fase 2
+    // Mensagens de um pedido que já terminou (p. ex. pedido_invalido de um
+    // audio_fim atrasado) não mudam nada: a máquina ignora-as.
+    if (do_pedido && maquina.ligada()) {
+        const bool estava_ativo = pedido.pedidoAtivo() && m.pedido == pedido.pedido();
+        executarPedido(pedido.mensagem(m, millis()));
+        if (!estava_ativo) {
+            log_i("Pedido %ld: mensagem ignorada (nao e o pedido em curso)", static_cast<long>(m.pedido));
+        }
     }
 }
 
@@ -211,7 +356,7 @@ void aoEventoWs(WStype_t tipo, uint8_t* dados, size_t tamanho) {
             tratarTexto(reinterpret_cast<const char*>(dados), tamanho);
             break;
         case WStype_BIN:
-            log_w("Ponte: frame binario ignorado");
+            log_w("Ponte: frame binario ignorado");  // o áudio da resposta só na Fase 5
             break;
         case WStype_DISCONNECTED:
             // A biblioteca não dá o código do fecho; 4001 e 4002 deduzem-se do
@@ -240,17 +385,23 @@ void tratarAviso(const AvisoPonte& aviso) {
             tratar(EventoPonte::de(EventoPonte::Tipo::WifiPerdido));
             break;
         case AvisoPonte::Tipo::Gesto:
-            if (aviso.gesto != logica::Gesto::SecundarioCurto) {
-                break;
+            if (aviso.gesto == logica::Gesto::PrincipalCarregado) {
+                const logica::AcoesPedido acoes = pedido.carregar(maquina.ligada(), millis());
+                if (acoes.n == 0) {
+                    // Regra 13 (sem ponte) ou regra 3 (pedido anterior por terminar).
+                    log_i("Pedido: botao ignorado (%s)",
+                          maquina.ligada() ? "pedido anterior por terminar" : "ponte nao ligada");
+                }
+                executarPedido(acoes);
+            } else if (aviso.gesto == logica::Gesto::PrincipalLargado) {
+                executarPedido(pedido.largar(millis()));
             }
-            if (!maquina.ligada()) {
-                log_i("Ponte: eco de teste ignorado, ponte nao ligada");
-                break;
+            break;
+        case AvisoPonte::Tipo::FilaAudioCheia:
+            if (pedido.aGravar() && aviso.captura == pedido.captura()) {
+                log_w("Pedido: fila de audio cheia, pedido descartado");
             }
-            contador_eco = contador_eco == INT32_MAX ? 1 : contador_eco + 1;
-            char texto[24];
-            snprintf(texto, sizeof(texto), "teste %ld", static_cast<long>(contador_eco));
-            enviarEco(texto, contador_eco);
+            executarPedido(pedido.filaCheia(aviso.captura, millis()));
             break;
     }
 }
@@ -275,7 +426,7 @@ void tarefaPonte(void*) {
     for (;;) {
         // A espera na fila marca o ritmo; os avisos chegam logo.
         AvisoPonte aviso;
-        if (xQueueReceive(fila_ponte, &aviso, pdMS_TO_TICKS(PERIODO_VERIFICACAO_MS)) == pdTRUE) {
+        if (xQueueReceive(filas.ponte, &aviso, pdMS_TO_TICKS(PERIODO_VERIFICACAO_MS)) == pdTRUE) {
             tratarAviso(aviso);
         }
         // Fora de uma ligação, a biblioteca não corre: assim não religa sozinha.
@@ -283,15 +434,30 @@ void tarefaPonte(void*) {
         if (maquina.socketAtivo()) {
             ws.loop();
         }
+        // Os blocos gravados entretanto (um a cada 100 ms) saem já.
+        tratarBlocos();
         executar(maquina.avancar(millis()));
         acompanhar();
+        if (pedido.aEsperar()) {
+            const int32_t numero = pedido.pedido();
+            executarPedido(pedido.avancar(millis()));
+            if (pedido.livre()) {
+                log_w("Pedido %ld: sem resposta em %lu s, descartado", static_cast<long>(numero),
+                      static_cast<unsigned long>(logica::PEDIDO_LIMITE_TERMINAL_MS / 1000));
+            }
+        }
+        mostrarPedido();
     }
 }
 
 }  // namespace
 
-bool iniciarTarefaPonte(QueueHandle_t fila_ecra_, QueueHandle_t fila_ponte_) {
-    fila_ecra = fila_ecra_;
-    fila_ponte = fila_ponte_;
-    return xTaskCreate(tarefaPonte, "ponte", 8192, nullptr, 2, nullptr) == pdPASS;
+bool iniciarTarefaPonte(const FilasPonte& filas_) {
+    filas = filas_;
+    lugares = static_cast<BlocoAudio*>(
+        heap_caps_malloc(logica::PEDIDO_PENDENTES_MAX * sizeof(BlocoAudio), MALLOC_CAP_SPIRAM));
+    if (lugares == nullptr) {
+        return false;
+    }
+    return xTaskCreate(tarefaPonte, "ponte", 12288, nullptr, 2, nullptr) == pdPASS;
 }

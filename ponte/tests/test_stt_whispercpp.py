@@ -18,16 +18,23 @@ def _json(texto: str, lingua: str) -> dict:
 
 
 def test_interpretar_pt() -> None:
-    t = interpretar_json(_json(" Que horas| são?", "pt"), "en")
+    t = interpretar_json(_json(" Que horas| são?", "pt"))
     assert (t.texto, t.lingua) == ("Que horas são?", "pt")
 
 
 def test_interpretar_en() -> None:
-    assert interpretar_json(_json(" What time is it?", "en"), "pt").lingua == "en"
+    assert interpretar_json(_json(" What time is it?", "EN")).lingua == "en"
 
 
-def test_lingua_fora_de_pt_en_usa_omissao() -> None:
-    assert interpretar_json(_json(" Hola", "es"), "pt").lingua == "pt"
+def test_lingua_fora_de_pt_en_devolvida_tal_como_detetada() -> None:
+    """RF-PON-03: o motor não decide; a ponte faz a segunda passagem (§8.3.8)."""
+    assert interpretar_json(_json(" Hola", "es")).lingua == "es"
+    assert interpretar_json(_json(" 你好", "zh")).lingua == "zh"
+
+
+@pytest.mark.parametrize("dados", [{"transcription": []}, {"result": None, "transcription": []}])
+def test_lingua_em_falta_fica_vazia(dados: dict) -> None:
+    assert interpretar_json(dados).lingua == ""
 
 
 @pytest.mark.parametrize("texto", ["", "   ", "[BLANK_AUDIO]", " (música) ", "[Música] ...", "*risos*"])
@@ -37,7 +44,7 @@ def test_sem_fala_fica_vazio(texto: str) -> None:
 
 def test_json_invalido() -> None:
     with pytest.raises(ErroSTT):
-        interpretar_json({"result": {}}, "pt")
+        interpretar_json({"result": {}})
 
 
 def test_comando_usa_deteccao_automatica_e_json(tmp_path: Path) -> None:
@@ -47,6 +54,24 @@ def test_comando_usa_deteccao_automatica_e_json(tmp_path: Path) -> None:
     assert ["-l", "auto"] == cmd[cmd.index("-l") : cmd.index("-l") + 2]
     assert "-oj" in cmd
     assert isinstance(m, MotorSTT)
+
+
+@pytest.mark.parametrize("lingua", ["pt", "en"])
+def test_comando_com_lingua_forcada(tmp_path: Path, lingua: str) -> None:
+    """§8.3.8: a segunda passagem troca ``-l auto`` por ``-l <lingua>``."""
+    cmd = MotorWhisperCpp(ConfigWhisperCpp(modelo=tmp_path / "m.bin")).comando(
+        tmp_path / "a.wav", tmp_path / "out", lingua)
+    assert cmd[cmd.index("-l") : cmd.index("-l") + 2] == ["-l", lingua]
+    assert "auto" not in cmd
+
+
+@pytest.mark.parametrize("lingua", ["", "PT", "pt; rm", "-h", "portugues"])
+def test_lingua_forcada_invalida_da_erro_stt(tmp_path: Path, lingua: str) -> None:
+    m = MotorWhisperCpp(ConfigWhisperCpp(modelo=tmp_path / "m.bin"))
+    with pytest.raises(ErroSTT, match="língua inválida"):
+        m.comando(tmp_path / "a.wav", tmp_path / "out", lingua)
+    with pytest.raises(ErroSTT, match="língua inválida"):
+        asyncio.run(m.transcrever(tmp_path / "a.wav", lingua))
 
 
 def _binario_falso(tmp_path: Path, saida: dict | None, codigo: int = 0) -> Path:
@@ -73,6 +98,25 @@ def test_transcrever_por_subprocesso(tmp_path: Path) -> None:
     cfg = ConfigWhisperCpp(binario=str(_binario_falso(tmp_path, _json(" Olá", "pt"))), modelo=modelo)
     t = asyncio.run(MotorWhisperCpp(cfg).transcrever(tmp_path / "a.wav"))
     assert (t.texto, t.lingua) == ("Olá", "pt")
+
+
+def test_transcrever_com_lingua_forcada_por_subprocesso(tmp_path: Path) -> None:
+    """O binário recebe ``-l pt`` (o JSON falso só é escrito nesse caso)."""
+    modelo = tmp_path / "m.bin"
+    modelo.write_bytes(b"x")
+    script = tmp_path / "whisper-l"
+    script.write_text(
+        f"#!{sys.executable}\n"
+        "import json, sys\n"
+        "a = sys.argv\n"
+        "assert a[a.index('-l') + 1] == 'pt', a\n"
+        "open(a[a.index('-of') + 1] + '.json', 'w').write(json.dumps(\n"
+        "    {'result': {'language': 'pt'}, 'transcription': [{'text': ' Olá.'}]}))\n"
+    )
+    script.chmod(script.stat().st_mode | stat.S_IEXEC)
+    t = asyncio.run(MotorWhisperCpp(ConfigWhisperCpp(binario=str(script), modelo=modelo))
+                    .transcrever(tmp_path / "a.wav", lingua="pt"))
+    assert (t.texto, t.lingua) == ("Olá.", "pt")
 
 
 def test_codigo_de_saida_diferente_de_zero(tmp_path: Path) -> None:

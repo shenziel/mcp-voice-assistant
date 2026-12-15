@@ -95,11 +95,11 @@ ARG GID=1000
 # scripts/, README.md nem configuração local.
 COPY --chown=root:root __init__.py __main__.py audio.py config.py motores.py \
      opencode_cliente.py pipeline.py processos.py \
-     protocolo.py rede.py servidor.py anuncio.py ponte.toml.example /app/ponte/
+     protocolo.py pedidos.py rede.py servidor.py anuncio.py ponte.toml.example /app/ponte/
 COPY --chown=root:root stt /app/ponte/stt
 COPY --chown=root:root tts /app/ponte/tts
 USER ${UID}:${GID}
-# Servidor WebSocket (docs/PROTOCOLO.md); com network_mode: host no compose.
+# Servidor WebSocket (docs/PROTOCOLO.md v2); com network_mode: host no compose.
 EXPOSE 8765
 CMD ["python3", "-m", "ponte.servidor"]
 

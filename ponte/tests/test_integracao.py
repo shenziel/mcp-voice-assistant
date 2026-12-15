@@ -95,7 +95,7 @@ def test_whisper_real_deteta_lingua(tmp_path: Path, lingua: str) -> None:
     _exigir_piper(c)
     _exigir_ffmpeg()
     wav = _gravar_pergunta(c, lingua, tmp_path)
-    t = asyncio.run(MotorWhisperCpp(c.whispercpp, c.lingua_por_omissao).transcrever(wav))
+    t = asyncio.run(MotorWhisperCpp(c.whispercpp).transcrever(wav))
     assert t.texto and t.lingua == lingua
 
 

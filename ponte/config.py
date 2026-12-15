@@ -9,6 +9,7 @@ só de variáveis de ambiente ou de um ficheiro ``.env`` ignorado pelo git
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 import tomllib
@@ -17,6 +18,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from . import protocolo
+from .audio import BLOCOS_MINIMOS_POR_OMISSAO
 from .rede import REDES_POR_OMISSAO, Rede, analisar_redes
 
 Lingua = Literal["pt", "en"]
@@ -31,10 +33,32 @@ VAR_URL = "OPENCODE_URL"
 # Token partilhado pelos dispositivos (RF-CFG-04, PROTOCOLO §4).
 VAR_TOKEN = "PONTE_TOKEN"
 RE_NOME_MDNS = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+# Limiar de energia por omissão (RMS de um bloco de 100 ms, amplitude s16),
+# medido na placa: ruído em silêncio ~510-750, fala 1000-19000 (RF-PON-05,
+# docs/DECISOES.md 2026-12-14).
+ENERGIA_MINIMA_POR_OMISSAO = 1500.0
+ENERGIA_MAXIMA = 32_767
+
+log = logging.getLogger(__name__)
 
 
 class ErroConfig(Exception):
     """Configuração em falta ou inválida."""
+
+
+@dataclass(frozen=True)
+class ConfigSTT:
+    """Opções comuns a todos os motores de STT (``[stt]``)."""
+
+    # Filtro de silêncio (PROTOCOLO §8.3, regra 7): só chama o STT se pelo
+    # menos ``blocos_minimos`` blocos de 100 ms (sem os primeiros e os últimos
+    # 300 ms) tiverem RMS >= ``energia_minima``; senão ``erro nao_percebi``.
+    # ``energia_minima`` = 0 desliga o filtro.
+    energia_minima: float = ENERGIA_MINIMA_POR_OMISSAO
+    blocos_minimos: int = BLOCOS_MINIMOS_POR_OMISSAO
+    # Língua forçada na segunda transcrição quando o motor deteta uma língua
+    # que não é pt nem en (PROTOCOLO §8.3, regra 8; RF-PON-03).
+    lingua_alternativa: Lingua = "pt"
 
 
 @dataclass(frozen=True)
@@ -86,7 +110,7 @@ class ConfigServidor:
 class Config:
     stt: str = "whispercpp"
     tts: str = "piper"
-    lingua_por_omissao: Lingua = "pt"
+    stt_opcoes: ConfigSTT = field(default_factory=ConfigSTT)
     whispercpp: ConfigWhisperCpp = field(default_factory=ConfigWhisperCpp)
     piper: ConfigPiper = field(default_factory=ConfigPiper)
     opencode: ConfigOpencode = field(default_factory=ConfigOpencode)
@@ -130,6 +154,19 @@ def _tabela(dados: dict[str, Any], nome: str) -> dict[str, Any]:
     if not isinstance(t, dict):
         raise ErroConfig(f"[{nome}] tem de ser uma tabela")
     return t
+
+
+def _stt(t: dict[str, Any]) -> ConfigSTT:
+    v = t.get("energia_minima", ENERGIA_MINIMA_POR_OMISSAO)
+    if not isinstance(v, (int, float)) or isinstance(v, bool) or not 0 <= v <= ENERGIA_MAXIMA:
+        raise ErroConfig(
+            f"[stt].energia_minima inválida: {v!r} (número de 0 a {ENERGIA_MAXIMA}; 0 desliga o filtro)"
+        )
+    b = t.get("blocos_minimos", BLOCOS_MINIMOS_POR_OMISSAO)
+    if not isinstance(b, int) or isinstance(b, bool) or b < 1:
+        raise ErroConfig(f"[stt].blocos_minimos inválido: {b!r} (inteiro >= 1)")
+    lingua = _lingua(t.get("lingua_alternativa", "pt"), "[stt].lingua_alternativa")
+    return ConfigSTT(energia_minima=float(v), blocos_minimos=b, lingua_alternativa=lingua)
 
 
 def _servidor(s: dict[str, Any], env: dict[str, str]) -> ConfigServidor:
@@ -230,6 +267,12 @@ def config_de_dict(
 
     motores = _tabela(dados, "motores")
     geral = _tabela(dados, "geral")
+    if "lingua_por_omissao" in geral:
+        # Removida a 2026-12-14: língua fora de pt/en é transcrita de novo em
+        # `[stt].lingua_alternativa` (PROTOCOLO §8.3, regra 8). Aceite e
+        # ignorada, para não partir configurações antigas.
+        log.warning("[geral].lingua_por_omissao já não é usada e é ignorada; podes apagá-la do ponte.toml")
+    stt_opcoes = _stt(_tabela(dados, "stt"))
     w = _tabela(dados, "whispercpp")
     p = _tabela(dados, "piper")
     o = _tabela(dados, "opencode")
@@ -251,7 +294,7 @@ def config_de_dict(
         return Config(
             stt=str(motores.get("stt", "whispercpp")),
             tts=str(motores.get("tts", "piper")),
-            lingua_por_omissao=_lingua(geral.get("lingua_por_omissao", "pt"), "[geral]"),
+            stt_opcoes=stt_opcoes,
             whispercpp=ConfigWhisperCpp(
                 binario=str(w.get("binario", "whisper-cli")),
                 modelo=_caminho(w.get("modelo", "modelos/ggml-small.bin"), base, "[whispercpp].modelo"),
