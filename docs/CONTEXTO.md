@@ -80,6 +80,7 @@ Ordem prevista das subtarefas:
 2. Agente `ponte`: lógica pura (protocolo v3, sessões com expiração, log de pedidos) com testes.
 3. Agente `ponte`: cliente do `opencode serve` (`OPENCODE_URL`, palavra-passe pelo `.env`), tempo limite e "Ocupado"; testes com servidor opencode falso.
 4. Agente `ponte` (opcional): medir e reduzir o tempo do STT.
+   - Agente `ponte`: atualizar o anúncio mDNS de `ponte.local` quando o IP da interface muda (ou reanunciar periodicamente), sem reinício e sem encher o log com tracebacks do `zeroconf` (RF-CFG-02, RF-ERR-01; ver `docs/DECISOES.md`, 2026-12-16). O computador da ponte está agora em 192.168.1.103, ainda sem reserva DHCP no router.
 5. Agente `firmware`: lógica pura (protocolo v3, scroll do texto, reinício de conversa) com testes `native`.
 6. Agente `firmware`: ecrã da resposta, scroll e pressão longa no botão secundário.
 7. Agente `revisor`: revisão e teste de integração com o opencode falso.
