@@ -182,6 +182,52 @@ size_t transliterar(const char* texto, size_t bytes, char* destino, size_t taman
     return escritos;
 }
 
+namespace {
+
+// A linha que começa em `pos` (depois de saltar os espaços): o maior prefixo que
+// cabe em `largura_max`, cortado no último espaço; uma palavra mais larga do que
+// a linha é partida à força. Avança `pos` para o início da seguinte. Devolve
+// false se já não houver texto.
+bool proximaLinha(const char* texto, size_t n, size_t& pos, int32_t largura_max, MedirLargura medir,
+                  void* contexto, LinhaTexto& linha) {
+    while (pos < n && espaco(texto[pos])) {
+        ++pos;
+    }
+    if (pos >= n) {
+        return false;
+    }
+    size_t fim = pos;
+    while (fim < n && medir(texto + pos, fim + 1 - pos, contexto) <= largura_max) {
+        ++fim;
+    }
+    size_t proximo;
+    if (fim == n || espaco(texto[fim])) {
+        proximo = fim;
+    } else {
+        size_t corte = fim;
+        while (corte > pos && !espaco(texto[corte - 1])) {
+            --corte;
+        }
+        if (corte > pos) {
+            fim = corte;  // quebra no último espaço
+        } else if (fim == pos) {
+            fim = pos + 1;  // nem um carácter cabe: põe um, para avançar
+        }
+        proximo = fim;
+    }
+    while (fim > pos && espaco(texto[fim - 1])) {
+        --fim;
+    }
+    linha = {pos, fim - pos};
+    pos = proximo;
+    return true;
+}
+
+// Largura fixa: cada carácter conta 1.
+int32_t contarCaracteres(const char*, size_t n, void*) { return static_cast<int32_t>(n); }
+
+}  // namespace
+
 QuebraLinhas quebrarLinhas(const char* texto, int32_t largura_max, MedirLargura medir,
                            void* contexto, LinhaTexto* destino, size_t max_linhas) {
     QuebraLinhas r{0, false};
@@ -190,42 +236,13 @@ QuebraLinhas quebrarLinhas(const char* texto, int32_t largura_max, MedirLargura 
     }
     const size_t n = strlen(texto);
     size_t pos = 0;
-    for (;;) {
-        while (pos < n && espaco(texto[pos])) {
-            ++pos;
-        }
-        if (pos >= n) {
-            break;
-        }
+    LinhaTexto linha;
+    while (proximaLinha(texto, n, pos, largura_max, medir, contexto, linha)) {
         if (r.linhas == max_linhas) {
             r.cortado = true;
             break;
         }
-        // O maior prefixo que cabe na largura.
-        size_t fim = pos;
-        while (fim < n && medir(texto + pos, fim + 1 - pos, contexto) <= largura_max) {
-            ++fim;
-        }
-        size_t proximo;
-        if (fim == n || espaco(texto[fim])) {
-            proximo = fim;
-        } else {
-            size_t corte = fim;
-            while (corte > pos && !espaco(texto[corte - 1])) {
-                --corte;
-            }
-            if (corte > pos) {
-                fim = corte;  // quebra no último espaço
-            } else if (fim == pos) {
-                fim = pos + 1;  // nem um carácter cabe: põe um, para avançar
-            }
-            proximo = fim;
-        }
-        while (fim > pos && espaco(texto[fim - 1])) {
-            --fim;
-        }
-        destino[r.linhas++] = {pos, fim - pos};
-        pos = proximo;
+        destino[r.linhas++] = linha;
     }
 
     if (r.cortado && r.linhas > 0) {
@@ -235,6 +252,42 @@ QuebraLinhas quebrarLinhas(const char* texto, int32_t largura_max, MedirLargura 
                (medir(texto + ultima.inicio, ultima.tamanho, contexto) + reticencias > largura_max ||
                 espaco(texto[ultima.inicio + ultima.tamanho - 1]))) {
             --ultima.tamanho;
+        }
+    }
+    return r;
+}
+
+PaginaTexto paginar(const char* texto, size_t colunas, size_t linhas_pagina, size_t pagina,
+                    LinhaTexto* destino) {
+    PaginaTexto r{0, 0, 1};
+    if (texto == nullptr || colunas == 0 || linhas_pagina == 0) {
+        return r;
+    }
+    const size_t n = strlen(texto);
+    const auto largura = static_cast<int32_t>(colunas);
+
+    // 1.ª passagem: conta as linhas (no máximo 2000 caracteres, por isso é barato
+    // repetir em vez de guardar todas as linhas).
+    size_t total = 0;
+    size_t pos = 0;
+    LinhaTexto linha;
+    while (proximaLinha(texto, n, pos, largura, contarCaracteres, nullptr, linha)) {
+        ++total;
+    }
+    r.paginas = total == 0 ? 1 : (total + linhas_pagina - 1) / linhas_pagina;
+    r.pagina = pagina % r.paginas;
+    if (destino == nullptr) {
+        return r;
+    }
+
+    // 2.ª passagem: só as linhas da página pedida.
+    const size_t primeira = r.pagina * linhas_pagina;
+    size_t indice = 0;
+    pos = 0;
+    while (r.linhas < linhas_pagina &&
+           proximaLinha(texto, n, pos, largura, contarCaracteres, nullptr, linha)) {
+        if (indice++ >= primeira) {
+            destino[r.linhas++] = linha;
         }
     }
     return r;

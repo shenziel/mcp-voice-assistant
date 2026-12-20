@@ -1,4 +1,4 @@
-"""Integração dispositivo <-> ponte, Fase 2 (docs/PROTOCOLO.md v2, secções 1 a 7).
+"""Integração dispositivo <-> ponte, Fase 2 (docs/PROTOCOLO.md v3, secções 1 a 7).
 
 O "dispositivo" é o código real do firmware (``protocolo.cpp``) compilado para o
 computador (fixture ``dispositivo`` em conftest.py): gera as mensagens que a placa
@@ -31,7 +31,7 @@ import pytest
 from websockets.asyncio.client import ClientConnection, connect
 from websockets.exceptions import ConnectionClosed
 
-from conftest import RAIZ, Dispositivo
+from conftest import RAIZ, Dispositivo, OpencodeFalso
 from ponte import protocolo
 from ponte.config import ConfigServidor, ErroConfig, exigir_token
 from ponte.protocolo import Codigo, Fecho
@@ -59,7 +59,7 @@ def correr(cenario: Callable[[], Awaitable[None]]) -> None:
 
 @asynccontextmanager
 async def ponte(**alteracoes: Any) -> AsyncIterator[str]:
-    srv = ServidorPonte(replace(BASE, **alteracoes), TOKEN)
+    srv = ServidorPonte(replace(BASE, **alteracoes), TOKEN, opencode=OpencodeFalso())
     await srv.iniciar()
     try:
         yield f"ws://127.0.0.1:{srv.porta}/ws"
@@ -156,11 +156,11 @@ def test_token_errado_o_firmware_deduz_4001(dispositivo: Dispositivo, token: str
     correr(cenario)
 
 
-@pytest.mark.parametrize("versao", [1, 3])
+@pytest.mark.parametrize("versao", [1, 2, 4])
 def test_versao_nao_suportada_o_firmware_deduz_4002(dispositivo: Dispositivo, versao: int) -> None:
-    """A v2 aceita só a 2: uma placa v1 (ou futura) vê logo 4002 (PROTOCOLO §5)."""
+    """A v3 aceita só a 3: uma placa v2 (ou futura) vê logo 4002 (PROTOCOLO §5)."""
     ola = json.loads(dispositivo.ola(TOKEN, MAC))
-    assert ola["versao"] == 2
+    assert ola["versao"] == 3
     ola["versao"] = versao
 
     async def cenario() -> None:
@@ -235,7 +235,7 @@ def test_eco_com_surrogate_isolado_da_campo_invalido_sem_fechar(dispositivo: Dis
 def test_ola_com_token_surrogate_da_4001(dispositivo: Dispositivo) -> None:
     async def cenario() -> None:
         async with ponte() as url, connect(url, compression=None) as ws:
-            await ws.send('{"tipo":"ola","versao":2,"token":"\\ud800","dispositivo":"m5s3-3344a1"}')
+            await ws.send('{"tipo":"ola","versao":3,"token":"\\ud800","dispositivo":"m5s3-3344a1"}')
             r = dispositivo.ler(await receber(ws))
             assert (r["tipo"], r["fecho"]) == ("Erro", 4001)
             assert await codigo_de_fecho(ws) == 4001
@@ -377,9 +377,11 @@ def test_dispositivo_do_firmware_cumpre_a_regex_da_ponte(dispositivo: Dispositiv
 
 
 def test_ola_do_firmware_tem_os_campos_do_protocolo(dispositivo: Dispositivo) -> None:
-    ola = dispositivo.ola(TOKEN, MAC)
+    versao_firmware = _constante_cpp(TAREFA_PONTE, "VERSAO_FIRMWARE")
+    assert versao_firmware == "0.4.0" == protocolo.VERSAO_PONTE  # Fase 4 nos dois lados
+    ola = dispositivo.ola(TOKEN, MAC, firmware=versao_firmware)
     assert ola == (
-        f'{{"tipo":"ola","versao":2,"token":"{TOKEN}","dispositivo":"m5s3-3344a1","firmware":"0.3.0"}}'
+        f'{{"tipo":"ola","versao":3,"token":"{TOKEN}","dispositivo":"m5s3-3344a1","firmware":"0.4.0"}}'
     )
     assert protocolo.validar_ola(json.loads(ola), TOKEN).dispositivo == "m5s3-3344a1"
 
@@ -407,7 +409,10 @@ def test_protocolo_md_lista_os_mesmos_codigos() -> None:
     assert codigos_md == {int(f) for f in Fecho} | {modulo_servidor._FECHO_ERRO_INTERNO}
     seccao5 = texto.split("## 5.", 1)[1].split("## 6.", 1)[0]
     bloco = seccao5.split("Códigos de `erro`", 1)[1].split("Exemplos", 1)[0]
-    assert set(re.findall(r"`([a-z_]+)`", bloco)) - {"pedido"} == {str(c) for c in Codigo}
+    # Só as listas ("- da ligação: ...", "- de um pedido, ..."); a nota v3 sobre
+    # `ocupado` em resposta a `conversa_reiniciar` não é uma lista de códigos.
+    listas = "\n".join(l for l in bloco.splitlines() if l.startswith("- "))
+    assert set(re.findall(r"`([a-z_]+)`", listas)) - {"pedido"} == {str(c) for c in Codigo}
 
 
 # -------------------------------------------------- Compose e Dockerfile ---

@@ -3,8 +3,9 @@
 // Compila o código real do firmware (firmware/lib/logica/src: protocolo.cpp,
 // maquina_pedido.cpp e texto_ecra.cpp, com o ArduinoJson do env native) para o
 // teste em Python gerar exatamente as mensagens que a placa envia e interpretar as
-// respostas da ponte como a placa (docs/PROTOCOLO.md v2; RF-PON-01, RF-CFG-04,
-// RF-DIS-01 a RF-DIS-05, RF-DIS-07, RF-ERR-03).
+// respostas da ponte como a placa (docs/PROTOCOLO.md v3; RF-PON-01, RF-CFG-04,
+// RF-DIS-01 a RF-DIS-05, RF-DIS-07, RF-DIS-08, RF-DIS-11, RF-ERR-03, RF-ERR-04,
+// RF-ERR-08).
 //
 // Uso (uma operação por invocação, resultado no stdout):
 //   ola <token> <mac 12 hex> [firmware]   -> JSON do ola
@@ -13,6 +14,9 @@
 //   inicio <pedido>                      -> JSON do audio_inicio ("" se recusar)
 //   fim <pedido> <largado|maximo|->      -> JSON do audio_fim
 //   cancelar <pedido>                    -> JSON do audio_cancelar
+//   reiniciar <id|-1>                    -> JSON do conversa_reiniciar
+//   paginar <colunas> <linhas> <pagina> <texto ASCII>
+//                                        -> "PAGINA p n" e uma "LINHA <texto>" por linha
 //   ler <json>                           -> tipo\tid\tversao\tcodigo\tfecho\tpedido\tlingua\ttexto
 //   constantes                           -> NOME=valor, uma por linha
 //   sessao                               -> MaquinaPedido real, comandos no stdin (ver abaixo)
@@ -20,9 +24,14 @@
 //
 // Sessão: uma linha por comando, resposta com as ações por ordem e "OK" no fim.
 //   carregar <0|1> | largar | bloco <captura> <amostras> | terminada <captura> |
-//   fila_cheia <captura> | envio_falhou | perdida | avancar <ms> | msg <json> | ultimo <n>
+//   fila_cheia <captura> | envio_falhou | perdida | avancar <ms> | msg <json> | ultimo <n> |
+//   curto | longo <0|1> (botão secundário, com a ponte ligada ou não) |
+//   paginas <colunas> <linhas> (configurarPaginas, como tarefa_ponte.cpp)
 //   Ações: CAPTURA <c> | PARAR <c> | ENVIAR <json> | BLOCO <indice> <amostras> |
-//          e no fim ECRA <texto>, FASE <livre|gravar|esperar> e OK.
+//          e no fim ECRA <texto>, FASE <livre|gravar|esperar|pensar>,
+//          VISTA <pagina> <paginas> <resposta 0|1> <a_pensar 0|1> <reinicio 0|1> <ocupado 0|1>,
+//          uma LINHA <texto> por linha da página visível da resposta
+//          (tarefa_ecra.cpp, desenharPaginaResposta) e OK.
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -33,6 +42,7 @@
 #include "maquina_pedido.h"
 #include "maquina_ponte.h"
 #include "protocolo.h"
+#include "texto_ecra.h"
 
 using namespace logica;
 
@@ -48,6 +58,8 @@ const char* nomeTipo(TipoMensagem t) {
         case TipoMensagem::Erro: return "Erro";
         case TipoMensagem::Estado: return "Estado";
         case TipoMensagem::Transcricao: return "Transcricao";
+        case TipoMensagem::Resposta: return "Resposta";
+        case TipoMensagem::ConversaReiniciada: return "ConversaReiniciada";
     }
     return "?";
 }
@@ -106,13 +118,28 @@ void imprimir(const AcoesPedido& acoes) {
                 construirAudioCancelar(json, sizeof(json), a.pedido);
                 printf("ENVIAR %s\n", json);
                 break;
+            case AcaoPedido::Tipo::EnviarReiniciar:
+                construirConversaReiniciar(json, sizeof(json), a.id);
+                printf("ENVIAR %s\n", json);
+                break;
         }
     }
 }
 
+// Linhas de uma página, como desenharPaginaResposta() em tarefa_ecra.cpp.
+void imprimirPagina(const char* texto, size_t colunas, size_t linhas_pagina, size_t pagina) {
+    static LinhaTexto linhas[64];
+    if (linhas_pagina > 64) return;
+    const PaginaTexto p = paginar(texto, colunas, linhas_pagina, pagina, linhas);
+    for (size_t i = 0; i < p.linhas; ++i) {
+        printf("LINHA %.*s\n", static_cast<int>(linhas[i].tamanho), texto + linhas[i].inicio);
+    }
+}
+
 int sessao() {
-    MaquinaPedido m;
+    static MaquinaPedido m;  // ~4 KB (dois EcraPedido com a resposta)
     uint32_t agora = 0;
+    size_t colunas = 0, linhas_pagina = 0;
     std::string linha;
     while (std::getline(std::cin, linha)) {
         const size_t esp = linha.find(' ');
@@ -144,10 +171,27 @@ int sessao() {
             acoes = m.mensagem(msg, agora);
         } else if (cmd == "ultimo") {
             m.definirUltimoPedido(static_cast<int32_t>(strtol(resto.c_str(), nullptr, 10)));
+        } else if (cmd == "curto") {
+            m.secundarioCurto(agora);
+        } else if (cmd == "longo") {
+            acoes = m.secundarioLongo(resto == "1", agora);
+        } else if (cmd == "paginas") {
+            unsigned long c = 0, l = 0;
+            sscanf(resto.c_str(), "%lu %lu", &c, &l);
+            colunas = c;
+            linhas_pagina = l;
+            m.configurarPaginas(colunas, linhas_pagina);
         }
         imprimir(acoes);
         printf("ECRA %s\n", m.textoEcra());
-        printf("FASE %s\n", m.livre() ? "livre" : (m.aGravar() ? "gravar" : "esperar"));
+        printf("FASE %s\n", m.livre() ? "livre"
+                                       : (m.aGravar() ? "gravar" : (m.aPensar() ? "pensar" : "esperar")));
+        printf("VISTA %u %u %d %d %d %d\n", static_cast<unsigned>(m.pagina()), static_cast<unsigned>(m.paginas()),
+               m.respostaNoEcra() ? 1 : 0, m.aPensarNoEcra() ? 1 : 0, m.reinicioPendente() ? 1 : 0,
+               m.ocupadoNoEcra() ? 1 : 0);
+        if (m.respostaNoEcra() && colunas > 0 && linhas_pagina > 0) {
+            imprimirPagina(m.textoEcra(), colunas, linhas_pagina, m.pagina());
+        }
         printf("OK\n");
         fflush(stdout);
     }
@@ -274,7 +318,7 @@ int main(int argc, char** argv) {
         uint8_t mac[6];
         char dispositivo[TAMANHO_DISPOSITIVO];
         if (!lerMac(argv[3], mac) || !formarDispositivo(mac, dispositivo, sizeof(dispositivo))) return 3;
-        const char* firmware = argc >= 5 ? argv[4] : "0.3.0";
+        const char* firmware = argc >= 5 ? argv[4] : "0.4.0";
         if (construirOla(buf, sizeof(buf), argv[2], dispositivo, firmware) == 0) return 4;
         fputs(buf, stdout);
         return 0;
@@ -306,8 +350,25 @@ int main(int argc, char** argv) {
         if (construirAudioCancelar(buf, sizeof(buf), static_cast<int32_t>(atol(argv[2]))) != 0) fputs(buf, stdout);
         return 0;
     }
+    if (strcmp(op, "reiniciar") == 0 && argc >= 3) {
+        if (construirConversaReiniciar(buf, sizeof(buf), static_cast<int32_t>(atol(argv[2]))) != 0) {
+            fputs(buf, stdout);
+        }
+        return 0;
+    }
+    if (strcmp(op, "paginar") == 0 && argc >= 6) {
+        const size_t colunas = strtoul(argv[2], nullptr, 10);
+        const size_t linhas_pagina = strtoul(argv[3], nullptr, 10);
+        const size_t pagina = strtoul(argv[4], nullptr, 10);
+        if (linhas_pagina > 64) return 3;
+        const PaginaTexto p = paginar(argv[5], colunas, linhas_pagina, pagina, nullptr);
+        printf("PAGINA %zu %zu\n", p.pagina, p.paginas);
+        imprimirPagina(argv[5], colunas, linhas_pagina, pagina);
+        return 0;
+    }
     if (strcmp(op, "ler") == 0 && argc >= 3) {
-        const MensagemPonte m = interpretarMensagem(argv[2], strlen(argv[2]));
+        static MensagemPonte m;
+        m = interpretarMensagem(argv[2], strlen(argv[2]));
         printf("%s\t%ld\t%ld\t%s\t%u\t%ld\t%s\t%s", nomeTipo(m.tipo), static_cast<long>(m.id),
                static_cast<long>(m.versao), m.codigo, fechoAnunciadoPorErro(m.codigo),
                static_cast<long>(m.pedido), nomeLingua(m.lingua), m.texto);
@@ -323,6 +384,9 @@ int main(int argc, char** argv) {
         printf("VERSAO_PROTOCOLO=%ld\n", static_cast<long>(VERSAO_PROTOCOLO));
         printf("ECO_MAX_BYTES=%zu\n", ECO_MAX_BYTES);
         printf("TRANSCRICAO_MAX_BYTES=%zu\n", TRANSCRICAO_MAX_BYTES);
+        printf("RESPOSTA_MAX_BYTES=%zu\n", RESPOSTA_MAX_BYTES);
+        printf("TEXTO_MAX_BYTES=%zu\n", TEXTO_MAX_BYTES);
+        printf("PEDIDO_TEXTO_ECRA=%zu\n", PEDIDO_TEXTO_ECRA);
         printf("TOKEN_MIN_CARACTERES=%zu\n", TOKEN_MIN_CARACTERES);
         printf("TOKEN_MAX_CARACTERES=%zu\n", TOKEN_MAX_CARACTERES);
         printf("TAMANHO_DISPOSITIVO=%zu\n", TAMANHO_DISPOSITIVO);
@@ -335,6 +399,9 @@ int main(int argc, char** argv) {
         printf("PEDIDO_PRE_BUFFER_AMOSTRAS=%lu\n", static_cast<unsigned long>(PEDIDO_PRE_BUFFER_AMOSTRAS));
         printf("PEDIDO_MAX_AMOSTRAS=%lu\n", static_cast<unsigned long>(PEDIDO_MAX_AMOSTRAS));
         printf("PEDIDO_LIMITE_TERMINAL_MS=%lu\n", static_cast<unsigned long>(PEDIDO_LIMITE_TERMINAL_MS));
+        printf("PEDIDO_LIMITE_RESPOSTA_MS=%lu\n", static_cast<unsigned long>(PEDIDO_LIMITE_RESPOSTA_MS));
+        printf("PEDIDO_LIMITE_REINICIO_MS=%lu\n", static_cast<unsigned long>(PEDIDO_LIMITE_REINICIO_MS));
+        printf("PEDIDO_OCUPADO_MS=%lu\n", static_cast<unsigned long>(PEDIDO_OCUPADO_MS));
         printf("PEDIDO_MAXIMO=%ld\n", static_cast<long>(PEDIDO_MAXIMO));
         printf("PEDIDO_PENDENTES_MAX=%zu\n", PEDIDO_PENDENTES_MAX);
         printf("PONTE_LIMITE_TENTATIVA_MS=%lu\n", static_cast<unsigned long>(PONTE_LIMITE_TENTATIVA_MS));

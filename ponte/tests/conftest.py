@@ -33,6 +33,9 @@ class EstadoFalso:
     palavra_passe: str | None = None
     # Quantas chamadas a /wait voltam antes de o agente ter respondido (corrida do wait).
     waits_prematuros: int = 0
+    # Erro do modelo (p. ex. 429 do fornecedor): a mensagem do assistente
+    # termina com finish "error", sem texto, e com este `error`.
+    erro_modelo: dict[str, Any] | None = None
     pedidos: list[PedidoRegistado] = field(default_factory=list)
     sessoes: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     trinco: threading.Lock = field(default_factory=threading.Lock)
@@ -95,7 +98,14 @@ class _Handler(BaseHTTPRequestHandler):
                     e.waits_prematuros -= 1
                 else:
                     msgs = e.sessoes.get(sid, [])
-                    if msgs and msgs[-1]["type"] == "user":
+                    if msgs and msgs[-1]["type"] == "user" and e.erro_modelo is not None:
+                        msgs.append({
+                            "id": "msg_a", "type": "assistant", "agent": "voz",
+                            "time": {"created": 2, "completed": 3},
+                            "content": [], "finish": "error", "error": e.erro_modelo,
+                        })
+                        msgs.append({"id": "msg_i", "type": "idle", "outcome": "failed", "time": {"created": 4}})
+                    elif msgs and msgs[-1]["type"] == "user":
                         msgs.append({
                             "id": "msg_a", "type": "assistant", "agent": "build",
                             "model": {"id": "falso", "providerID": "falso"},
@@ -171,3 +181,78 @@ def config_falsa(url: str, texto: str = "Que horas são?", lingua: str = "pt", t
         opencode=ConfigOpencode(url=url, tempo_limite=tempo_limite),
         falso=ConfigFalso(texto=texto, lingua=lingua),  # type: ignore[arg-type]
     )
+
+
+# ------------------------------------------------------------------------
+# Proteção: fora dos testes `integracao`, nenhum teste fala com um opencode
+# real na porta 4096 (o serviço opencode-voz corre em 127.0.0.1:4096).
+
+@pytest.fixture(autouse=True)
+def _sem_opencode_real(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    if request.node.get_closest_marker("integracao") is not None:
+        return
+    import urllib.request
+
+    from ponte import opencode_cliente
+
+    original = urllib.request.urlopen
+
+    def urlopen(req: Any, *a: Any, **kw: Any) -> Any:
+        url = req.full_url if isinstance(req, urllib.request.Request) else str(req)
+        if ":4096" in url:
+            raise AssertionError(f"teste sem marcador integracao tentou usar o opencode real: {url}")
+        return original(req, *a, **kw)
+
+    monkeypatch.setattr(opencode_cliente.urllib.request, "urlopen", urlopen)
+
+
+@dataclass
+class OpencodeFalso:
+    """Opencode em memória para os testes do servidor (interface ``Opencode``).
+
+    ``respostas`` são devolvidas por ordem (a última repete-se); ``atraso``
+    simula um modelo lento; ``erro`` é levantado em ``enviar_mensagem``;
+    ``erro_criar`` em ``criar_sessao``. Regista sessões, perguntas e interrupções.
+    """
+
+    respostas: list[str] = field(default_factory=lambda: ["Resposta de teste."])
+    atraso: float = 0.0
+    atraso_criar: float = 0.0
+    erro: Exception | None = None
+    erro_criar: Exception | None = None
+    sessoes: list[str] = field(default_factory=list)
+    titulos: list[str] = field(default_factory=list)
+    perguntas: list[tuple[str, str, Any]] = field(default_factory=list)  # (sessao, texto, conhecidas)
+    interrompidas: list[str] = field(default_factory=list)
+    canceladas: int = 0
+    a_responder: Any = None  # asyncio.Event, criado no ciclo do teste
+
+    async def criar_sessao(self, titulo: str = "ponte de voz", *, prazo: float | None = None) -> str:
+        import asyncio
+        if self.atraso_criar:
+            await asyncio.sleep(self.atraso_criar)
+        if self.erro_criar is not None:
+            raise self.erro_criar
+        sid = f"ses_{len(self.sessoes) + 1}"
+        self.sessoes.append(sid)
+        self.titulos.append(titulo)
+        return sid
+
+    async def enviar_mensagem(self, sessao: str, texto: str, *, prazo: float | None = None,
+                              conhecidas: Any = None) -> str:
+        import asyncio
+        self.perguntas.append((sessao, texto, conhecidas))
+        if self.a_responder is not None:
+            self.a_responder.set()
+        try:
+            await asyncio.sleep(self.atraso)
+        except asyncio.CancelledError:
+            self.canceladas += 1
+            raise
+        if self.erro is not None:
+            raise self.erro
+        i = min(len(self.perguntas), len(self.respostas)) - 1
+        return self.respostas[i]
+
+    async def interromper(self, sessao: str, *, prazo: float | None = None) -> None:
+        self.interrompidas.append(sessao)

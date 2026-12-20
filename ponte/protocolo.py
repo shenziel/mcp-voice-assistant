@@ -1,9 +1,16 @@
-"""Protocolo dispositivo <-> ponte, versão 2 (docs/PROTOCOLO.md).
+"""Protocolo dispositivo <-> ponte, versão 3 (docs/PROTOCOLO.md).
 
 Só lógica pura, sem rede (RF-PON-01): constantes, códigos de fecho, validação
 das mensagens recebidas e construção das mensagens enviadas. O servidor
 (``servidor.py``) limita-se a ligar isto ao WebSocket; o estado dos pedidos de
-áudio (secção 8) fica em ``pedidos.py``.
+áudio (secção 8) fica em ``pedidos.py`` e as conversas (secção 9) em
+``conversas.py``.
+
+Versão 3 (Fase 4): ``transcricao`` deixa de ser terminal; a mensagem terminal
+é ``resposta`` ou ``erro`` (RF-DIS-08, RF-PON-06, RF-ERR-04); há
+``conversa_reiniciar``/``conversa_reiniciada`` (RF-DIS-11, RF-CON-03). O texto
+da resposta é normalizado e cortado a 2000 bytes UTF-8 (§9.3, regra 3), para o
+frame ficar sempre abaixo de 4096 bytes.
 
 O token nunca é incluído em mensagens de erro, ``repr`` nem exceções
 (RF-CFG-04, RF-CFG-08).
@@ -14,19 +21,22 @@ from __future__ import annotations
 import hmac
 import json
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from enum import IntEnum, StrEnum
 from typing import Any
 
-VERSAO_PROTOCOLO = 2
-# A v2 mudou o significado dos binários; a ponte aceita só a 2 (secção 5).
-VERSOES_SUPORTADAS = frozenset({2})
-VERSAO_PONTE = "0.3.0"
+VERSAO_PROTOCOLO = 3
+# A v3 mudou o significado de `transcricao` (deixou de ser terminal); a ponte
+# aceita só a 3 (secção 5).
+VERSOES_SUPORTADAS = frozenset({3})
+VERSAO_PONTE = "0.4.0"
 
 PORTA_POR_OMISSAO = 8765
 CAMINHO_POR_OMISSAO = "/ws"
 MAX_FRAME_TEXTO = 4096  # bytes; acima disso a ponte fecha com 1009 (secção 2)
-MAX_LIGACOES_POR_OMISSAO = 4
+MAX_LIGACOES_POR_OMISSAO = 4  # autenticadas (secção 2)
+MAX_PENDENTES_POR_IP_POR_OMISSAO = 2  # sem `bem_vindo`, do mesmo IP (secção 2)
 TEMPO_OLA = 5.0  # segundos para chegar o `ola` (secção 4)
 TEMPO_INATIVO = 45.0  # segundos sem mensagens até fechar com 4006 (secção 6)
 ECO_MIN_BYTES = 1
@@ -50,6 +60,11 @@ TEMPO_STT_MAX = 120.0  # s entre audio_fim e a mensagem terminal (secção 8.3, 
 TRANSCRICAO_MAX_BYTES = 1024
 MOTIVOS_FIM = frozenset({"largado", "maximo"})
 ESTADO_A_TRANSCREVER = "a_transcrever"
+
+# Resposta do opencode (secção 9). Constantes do protocolo, não configuração.
+RESPOSTA_MAX_BYTES = 2000  # UTF-8, incluindo o "..." final quando é cortada (§9.3.3)
+RESPOSTA_RETICENCIAS = "..."
+TEMPO_OPENCODE_MAX = 60.0  # s entre `transcricao` e a mensagem terminal (§9.3.1)
 
 
 class Fecho(IntEnum):
@@ -85,6 +100,9 @@ class Codigo(StrEnum):
     PEDIDO_INVALIDO = "pedido_invalido"
     TEMPO_ESGOTADO = "tempo_esgotado"
     STT_FALHOU = "stt_falhou"
+    # Versão 3 (secção 9).
+    OPENCODE_FALHOU = "opencode_falhou"
+    OPENCODE_TEMPO_ESGOTADO = "opencode_tempo_esgotado"
 
 
 class ErroMensagem(Exception):
@@ -160,7 +178,14 @@ class AudioCancelar:
     id: int | None = None
 
 
-Mensagem = Ping | Eco | AudioInicio | AudioFim | AudioCancelar
+@dataclass(frozen=True)
+class ConversaReiniciar:
+    """``conversa_reiniciar`` (secção 9.1, RF-DIS-11, RF-CON-03)."""
+
+    id: int | None = None
+
+
+Mensagem = Ping | Eco | AudioInicio | AudioFim | AudioCancelar | ConversaReiniciar
 
 
 # --------------------------------------------------------------- leitura ---
@@ -294,6 +319,8 @@ def validar_mensagem(msg: dict[str, Any]) -> Mensagem:
         )
     if tipo == "audio_cancelar":
         return AudioCancelar(pedido=extrair_pedido(msg, id_), id=id_)
+    if tipo == "conversa_reiniciar":
+        return ConversaReiniciar(id=id_)
     if tipo == "ola":
         raise ErroMensagem(Codigo.CAMPO_INVALIDO, "ola repetido numa ligação já autenticada", id_)
     raise ErroMensagem(Codigo.TIPO_DESCONHECIDO, "tipo desconhecido", id_)
@@ -344,6 +371,61 @@ def msg_estado(pedido: int, estado: str = ESTADO_A_TRANSCREVER) -> str:
 def msg_transcricao(pedido: int, texto: str, lingua: str) -> str:
     """``texto`` já tem de vir limpo e com 1 a 1024 bytes (``pedidos.py``)."""
     return _json({"tipo": "transcricao", "pedido": pedido, "texto": texto, "lingua": lingua})
+
+
+_ESPACOS = re.compile(r" {2,}")
+
+
+def normalizar_resposta(texto: str) -> str:
+    """Texto da resposta pronto para o ecrã (§9.3, regra 3), sem cortar.
+
+    Surrogates isolados passam a "?" (o texto tem de ser UTF-8 válido), os
+    caracteres de controlo (categoria Cc, incluindo ``\r``, ``\t``, DEL e
+    C1), exceto ``\n``, passam a espaço, e os espaços repetidos ficam num só.
+    Tira os espaços e quebras de linha das pontas. "" se não sobrar texto.
+    """
+    valido = texto.encode("utf-8", "replace").decode("utf-8")
+    sem_controlo = "".join(
+        " " if c != "\n" and unicodedata.category(c) == "Cc" else c for c in valido
+    )
+    return _ESPACOS.sub(" ", sem_controlo).strip(" \n")
+
+
+def cortar_utf8(texto: str, max_bytes: int, fim: str = RESPOSTA_RETICENCIAS) -> str:
+    """Corta ``texto`` para caber em ``max_bytes`` bytes UTF-8, num limite de carácter.
+
+    Se já couber, devolve-o igual. Senão, guarda o maior prefixo que, com
+    ``fim`` acrescentado, ocupa no máximo ``max_bytes`` bytes (os bytes de
+    ``fim`` contam para o limite).
+    """
+    dados = texto.encode("utf-8")
+    if len(dados) <= max_bytes:
+        return texto
+    espaco = max_bytes - len(fim.encode("utf-8"))
+    if espaco < 0:
+        raise ValueError("max_bytes menor do que o fim")
+    # decode("ignore") descarta o carácter multibyte que ficou a meio.
+    prefixo = dados[:espaco].decode("utf-8", "ignore").rstrip(" \n")
+    return prefixo + fim
+
+
+def preparar_resposta(texto: str) -> str:
+    """Normaliza e corta a 2000 bytes (§9.3, regra 3). "" se não sobrar texto."""
+    return cortar_utf8(normalizar_resposta(texto), RESPOSTA_MAX_BYTES)
+
+
+def msg_resposta(pedido: int, texto: str) -> str:
+    """``resposta`` (mensagem terminal, §9). O texto é preparado aqui
+    (``preparar_resposta``, idempotente); vazio depois disso é ``ValueError``
+    (quem chama responde ``opencode_falhou``, §9.3 regra 2)."""
+    pronto = preparar_resposta(texto)
+    if not pronto:
+        raise ValueError("resposta sem texto")
+    return _json({"tipo": "resposta", "pedido": pedido, "texto": pronto})
+
+
+def msg_conversa_reiniciada(id_: int | None = None) -> str:
+    return _json(_com_id({"tipo": "conversa_reiniciada"}, id_))
 
 
 def ler_mensagem(frame: str) -> Mensagem:

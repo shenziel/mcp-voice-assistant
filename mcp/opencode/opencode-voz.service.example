@@ -1,0 +1,61 @@
+# Serviço systemd de UTILIZADOR para o opencode do assistente de voz.
+# Requisitos: RF-CON-04, RF-CON-05, RF-CFG-06, RF-CFG-08.
+# Instalação: ver mcp/opencode/README.md. Copiar para
+#   ~/.config/systemd/user/opencode-voz.service
+# e ajustar REPO (caminho do repositório) e o caminho do binário, se forem outros.
+
+[Unit]
+Description=opencode serve do assistente de voz (agente voz, só em 127.0.0.1)
+After=network-online.target
+Wants=network-online.target
+# No máximo 3 arranques falhados em 60 s; depois fica parado (ver journalctl).
+StartLimitIntervalSec=60
+StartLimitBurst=3
+
+[Service]
+Type=simple
+
+# Pasta própria e vazia, fora do repositório: o opencode não vê o código,
+# nem o AGENTS.md, nem os agentes de desenvolvimento do projeto.
+WorkingDirectory=%h/.local/share/assistente-voz/opencode
+
+# Configuração do agente voz (caminho absoluto; ajustar se o repositório estiver noutro sítio).
+Environment=OPENCODE_CONFIG=%h/local_projects/mcp-voice-assistant/mcp/opencode/opencode.json
+# Não carregar opencode.json/AGENTS.md de projeto nem as instruções e skills do Claude Code.
+Environment=OPENCODE_DISABLE_PROJECT_CONFIG=1
+Environment=OPENCODE_DISABLE_CLAUDE_CODE=1
+# Um serviço não deve atualizar-se sozinho: atualiza-se à mão e volta-se a verificar.
+Environment=OPENCODE_DISABLE_AUTOUPDATE=1
+
+# Só OPENCODE_SERVER_PASSWORD (o mesmo valor de ponte/.env). Ficheiro 0600, fora do repositório.
+# Sem o ficheiro o serviço não arranca (sem "-"), para nunca correr sem palavra-passe.
+EnvironmentFile=%h/.config/assistente-voz/opencode.env
+# O opencode 2.6.4 lê primeiro OPENCODE_PASSWORD, que o gestor do systemd de utilizador
+# pode ter herdado; retirá-la garante que vale só a do ficheiro acima.
+UnsetEnvironment=OPENCODE_PASSWORD
+# Sem palavra-passe o opencode gera uma aleatória e escreve-a no journal ("server password ...").
+# Recusar o arranque se a do ficheiro faltar ou tiver menos de 32 caracteres.
+# "$$" é o escape do systemd para "$": o sh recebe ${#OPENCODE_SERVER_PASSWORD}.
+ExecStartPre=/bin/sh -c 'test "$${#OPENCODE_SERVER_PASSWORD}" -ge 32 || { echo "OPENCODE_SERVER_PASSWORD em falta ou curta" >&2; exit 1; }'
+
+ExecStart=%h/.opencode/bin/opencode serve --hostname 127.0.0.1 --port 4096
+Restart=on-failure
+RestartSec=5
+
+# Endurecimento que não precisa de namespaces (funciona em serviços de utilizador).
+UMask=0077
+NoNewPrivileges=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+# Não usar MemoryDenyWriteExecute: o opencode corre em Bun, que precisa de JIT.
+
+# Opcional, só se o systemd de utilizador permitir namespaces (testar depois de ativar):
+#PrivateTmp=yes
+#ProtectSystem=strict
+#ReadWritePaths=%h/.local/share/assistente-voz/opencode %h/.local/share/opencode %h/.local/state/opencode %h/.cache/opencode %h/.config/opencode
+
+[Install]
+WantedBy=default.target

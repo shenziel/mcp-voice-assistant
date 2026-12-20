@@ -43,7 +43,7 @@ def _pedido_real(c: Config, pcm: bytes, pasta_tmp: Path) -> list[dict[str, Any]]
         await srv.iniciar()
         try:
             async with connect(f"ws://127.0.0.1:{srv.porta}/ws", compression=None) as ws:
-                await ws.send(json.dumps({"tipo": "ola", "versao": 2, "token": TOKEN, "dispositivo": "teste-real"}))
+                await ws.send(json.dumps({"tipo": "ola", "versao": 3, "token": TOKEN, "dispositivo": "teste-real"}))
                 assert json.loads(await ws.recv())["tipo"] == "bem_vindo"
                 await ws.send(json.dumps({"tipo": "audio_inicio", "pedido": 1, "formato": "pcm_s16le",
                                           "taxa": 16000, "canais": 1}))

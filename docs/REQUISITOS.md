@@ -17,6 +17,7 @@ Decisões que este documento assume:
 | Endereço da ponte | mDNS (`ponte.local`) com endereço guardado na NVS como alternativa |
 | STT e TTS | Locais (whisper.cpp e Piper), substituíveis por configuração |
 | Rede | Só em casa; acesso remoto fica para depois |
+| opencode | `opencode serve` no mesmo computador da ponte, só em `127.0.0.1`, com palavra-passe (decisão de 2026-12-19) |
 
 Cada requisito tem um identificador, a prioridade (**Obrigatório** ou **Desejável**) e a fase do plano em que é implementado.
 
@@ -152,3 +153,8 @@ Estes valores são pontos de partida razoáveis; ajusta-os depois dos primeiros 
 | Blocos com fala necessários para chamar o STT (`[stt].blocos_minimos`) | 3 (= 0,3 s de fala) | RF-PON-05 |
 | Áudio ignorado no cálculo da energia | 300 ms no início e 300 ms no fim (cliques do botão ao carregar e ao largar) | RF-PON-05 |
 | Língua da segunda transcrição quando a deteção dá uma língua fora de `pt`/`en` (`[stt].lingua_alternativa`) | `pt` | RF-PON-03 |
+| Espera do dispositivo pela resposta depois da transcrição | 70 s (a ponte responde em até 60 s) | RF-ERR-04 |
+| Tamanho máximo do texto da resposta | 2000 bytes UTF-8 (a ponte corta e acaba em `...`) | RF-DIS-08 |
+| Retenção do log de pedidos (um ficheiro por dia, com transcrição e resposta) | 14 dias | RF-PON-11 |
+| Intervalo de verificação dos IPv4 para o anúncio mDNS | 30 s | RF-CFG-01 |
+| Ligações sem `bem_vindo` por IP (`[servidor].max_pendentes_por_ip`) | 2 (`max_ligacoes` = 4 conta só as autenticadas) | RF-CFG-04, RF-CFG-05 |

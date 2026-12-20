@@ -1,7 +1,8 @@
-"""Máquina de estados dos pedidos de áudio, sem rede (docs/PROTOCOLO.md v2 §8).
+"""Máquina de estados dos pedidos de áudio, sem rede (docs/PROTOCOLO.md v3 §8 e §9).
 
 Requisitos: RF-PON-02, RF-PON-03, RF-PON-04, RF-PON-05, RF-DIS-04, RF-DIS-05,
-RF-ERR-03. Relógio injetado: nenhum teste espera tempo real.
+RF-ERR-03; na v3 também RF-PON-06, RF-DIS-08, RF-ERR-04, RF-ERR-08 e RF-CON-03.
+Relógio injetado: nenhum teste espera tempo real.
 """
 
 from __future__ import annotations
@@ -13,9 +14,11 @@ import pytest
 
 from ponte import protocolo as p
 from ponte.pedidos import (
-    Acao, CancelarSTT, Enviar, Fase, Pedidos, Registar, RepetirSTT, Transcrever, normalizar_transcricao,
+    Acao, CancelarSTT, Enviar, Fase, InterromperOpencode, Pedidos, Perguntar, Registar, RegistarPedido,
+    ReiniciarConversa,
+    RepetirSTT, Transcrever, normalizar_transcricao,
 )
-from ponte.protocolo import AudioCancelar, AudioFim, AudioInicio
+from ponte.protocolo import AudioCancelar, AudioFim, AudioInicio, ConversaReiniciar
 from ponte.stt.base import Transcricao
 
 BLOCO = b"\x01\x00" * 1600  # 100 ms = 3200 bytes
@@ -69,6 +72,12 @@ def test_sequencia_normal(ped: Pedidos) -> None:
 
     acoes = ped.concluir(1, Transcricao(" Que horas  são? ", "pt"))
     assert enviados(acoes) == [{"tipo": "transcricao", "pedido": 1, "texto": "Que horas são?", "lingua": "pt"}]
+    # v3: a transcrição não é terminal; o pedido continua ativo até à resposta.
+    assert [a for a in acoes if isinstance(a, Perguntar)] == [Perguntar(1, "Que horas são?", "pt")]
+    assert ped.fase is Fase.A_PERGUNTAR and ped.ativo == 1
+
+    acoes = ped.responder(1, "São três horas.")
+    assert enviados(acoes) == [{"tipo": "resposta", "pedido": 1, "texto": "São três horas."}]
     assert ped.fase is Fase.LIVRE and ped.ativo is None
 
 
@@ -116,8 +125,11 @@ def test_segunda_passagem_responde_com_a_lingua_forcada(ped: Pedidos) -> None:
             ped.fim(AudioFim(2))
             ped.concluir(2, Transcricao("Ola.", "tr"))
         n = 1 if devolvida == "pt" else 2
-        r = enviados(ped.concluir(n, Transcricao(" Olá. ", devolvida), forcada="pt"))
-        assert r == [{"tipo": "transcricao", "pedido": n, "texto": "Olá.", "lingua": "pt"}]
+        acoes = ped.concluir(n, Transcricao(" Olá. ", devolvida), forcada="pt")
+        assert enviados(acoes) == [{"tipo": "transcricao", "pedido": n, "texto": "Olá.", "lingua": "pt"}]
+        assert [a for a in acoes if isinstance(a, Perguntar)] == [Perguntar(n, "Olá.", "pt")]
+        assert ped.fase is Fase.A_PERGUNTAR
+        ped.responder(n, "Olá!")
         assert ped.fase is Fase.LIVRE
 
 
@@ -253,6 +265,11 @@ def test_ocupado_durante_gravacao_e_transcricao(ped: Pedidos) -> None:
     assert [a.pcm for a in acoes if isinstance(a, Transcrever)] == [audio + BLOCO]
     assert enviados(ped.inicio(inicio(9)))[0]["codigo"] == "ocupado"
     assert enviados(ped.concluir(7, Transcricao("ok", "pt")))[0]["tipo"] == "transcricao"
+    # v3: ocupado também à espera do opencode (§9.3, regra 4; RF-ERR-08).
+    assert enviados(ped.inicio(inicio(10))) == [
+        {"tipo": "erro", "codigo": "ocupado", "mensagem": "outro pedido ativo", "pedido": 10}]
+    assert ped.ativo == 7
+    assert enviados(ped.responder(7, "ok"))[0]["tipo"] == "resposta"
     assert enviados(ped.inicio(inicio(10))) == []
 
 
@@ -557,3 +574,242 @@ def test_diagnostico_sem_audio_nem_texto(ped: Pedidos) -> None:
     _, acoes = ped.filtrar_energia(1, analisar_energia(audio))
     texto = " ".join(a.mensagem for a in acoes if isinstance(a, Registar))
     assert "b'" not in texto and "\\x" not in texto and audio[:32].hex() not in texto
+
+
+# ------------------------------------------------------------- versão 3 ---
+# §8.3 regras 3, 6 e 11; §9.1 e §9.3 (RF-PON-06, RF-DIS-08, RF-ERR-04,
+# RF-ERR-08, RF-CON-03).
+
+
+def a_perguntar(ped: Pedidos, pedido: int = 1, texto: str = "Que horas são?") -> None:
+    gravar(ped, pedido)
+    ped.fim(AudioFim(pedido))
+    acoes = ped.concluir(pedido, Transcricao(texto, "pt"))
+    assert any(isinstance(a, Perguntar) for a in acoes)
+    assert ped.fase is Fase.A_PERGUNTAR
+
+
+def test_perguntar_nao_mostra_o_texto_no_repr(ped: Pedidos) -> None:
+    gravar(ped)
+    ped.fim(AudioFim(1))
+    acoes = ped.concluir(1, Transcricao("segredo dito em casa", "pt"))
+    perguntar = next(a for a in acoes if isinstance(a, Perguntar))
+    assert "segredo" not in repr(perguntar)
+    registos = " ".join(a.mensagem for a in acoes if isinstance(a, Registar))
+    assert "segredo" not in registos
+
+
+def test_transcricao_antes_de_perguntar(ped: Pedidos) -> None:
+    gravar(ped)
+    ped.fim(AudioFim(1))
+    acoes = ped.concluir(1, Transcricao("Olá", "en"))
+    tipos = [type(a).__name__ for a in acoes if not isinstance(a, Registar)]
+    assert tipos == ["Enviar", "Perguntar"]
+    assert next(a for a in acoes if isinstance(a, Perguntar)).lingua == "en"
+
+
+def test_resposta_normalizada_e_cortada(ped: Pedidos) -> None:
+    a_perguntar(ped)
+    r = enviados(ped.responder(1, "Linha\tum\r\n" + "é" * 3000))
+    assert r[0]["tipo"] == "resposta" and r[0]["pedido"] == 1
+    assert r[0]["texto"].startswith("Linha um \n") and r[0]["texto"].endswith("...")
+    assert len(r[0]["texto"].encode()) <= 2000
+
+
+@pytest.mark.parametrize("texto", ["", "   ", "\x00\x01", "\n\n"])
+def test_resposta_sem_texto_da_opencode_falhou(ped: Pedidos, texto: str) -> None:
+    a_perguntar(ped)
+    assert enviados(ped.responder(1, texto)) == [
+        {"tipo": "erro", "codigo": "opencode_falhou", "mensagem": "o opencode falhou", "pedido": 1}]
+    assert ped.fase is Fase.LIVRE
+
+
+def test_opencode_falhou_com_mensagem_generica(ped: Pedidos) -> None:
+    a_perguntar(ped)
+    acoes = ped.opencode_falhou(1, "HTTP 401")
+    assert enviados(acoes) == [
+        {"tipo": "erro", "codigo": "opencode_falhou", "mensagem": "o opencode falhou", "pedido": 1}]
+    assert "HTTP 401" in " ".join(a.mensagem for a in acoes if isinstance(a, Registar))
+    assert ped.fase is Fase.LIVRE
+    assert ped.opencode_falhou(1, "de novo") == []  # exatamente uma mensagem terminal
+
+
+def test_tempo_esgotado_do_opencode_aos_60s(relogio: Relogio, ped: Pedidos) -> None:
+    a_perguntar(ped)
+    assert ped.prazo() == relogio.t + 60
+    relogio.t += 59.9
+    assert ped.verificar_tempo() == []
+    relogio.t += 0.1
+    acoes = ped.verificar_tempo()
+    interromper = [a for a in acoes if isinstance(a, InterromperOpencode)]
+    assert interromper == [InterromperOpencode(1, "tempo_esgotado")]
+    assert enviados(acoes) == [{"tipo": "erro", "codigo": "opencode_tempo_esgotado",
+                                "mensagem": "o opencode não respondeu a tempo", "pedido": 1}]
+    # pede ao opencode que pare antes de responder; a resposta tardia é ignorada
+    assert acoes.index(interromper[0]) < acoes.index(next(a for a in acoes if isinstance(a, Enviar)))
+    assert ped.fase is Fase.LIVRE and ped.prazo() is None
+    assert ped.responder(1, "tarde demais") == []
+
+
+@pytest.mark.parametrize(("configurado", "efetivo"), [(10, 10), (60, 60), (120, 60)])
+def test_tempo_opencode_no_maximo_60s(relogio: Relogio, configurado: float, efetivo: float) -> None:
+    ped = Pedidos(relogio=relogio, tempo_opencode=configurado)
+    assert ped.tempo_opencode == efetivo
+    a_perguntar(ped)
+    assert ped.prazo() == relogio.t + efetivo
+
+
+def test_tempo_opencode_invalido() -> None:
+    with pytest.raises(ValueError):
+        Pedidos(tempo_opencode=0)
+
+
+def test_audio_cancelar_depois_da_transcricao_interrompe_sem_resposta(ped: Pedidos) -> None:
+    a_perguntar(ped)
+    acoes = ped.cancelar(AudioCancelar(1))
+    assert enviados(acoes) == []
+    assert [a for a in acoes if isinstance(a, InterromperOpencode)] == [InterromperOpencode(1, "audio_cancelar")]
+    assert not any(isinstance(a, CancelarSTT) for a in acoes)
+    assert ped.fase is Fase.LIVRE
+    assert ped.responder(1, "tarde") == []
+
+
+def test_ligacao_perdida_a_espera_do_opencode_interrompe(ped: Pedidos) -> None:
+    a_perguntar(ped)
+    acoes = ped.fechar()
+    assert enviados(acoes) == []
+    assert [a for a in acoes if isinstance(a, InterromperOpencode)] == [InterromperOpencode(1, "ligacao_perdida")]
+    assert not any(isinstance(a, ReiniciarConversa) for a in acoes)  # a conversa mantém-se
+
+
+def test_ligacao_perdida_no_stt_nao_interrompe_o_opencode(ped: Pedidos) -> None:
+    gravar(ped)
+    ped.fim(AudioFim(1))
+    acoes = ped.fechar()
+    assert [type(a) for a in acoes if not isinstance(a, Registar)] == [CancelarSTT, RegistarPedido]
+
+
+def test_conversa_reiniciar_sem_pedido_ativo(ped: Pedidos) -> None:
+    acoes = ped.reiniciar_conversa(ConversaReiniciar(id=5))
+    sem_log = [a for a in acoes if not isinstance(a, Registar)]
+    assert isinstance(sem_log[0], ReiniciarConversa)  # esquece antes de confirmar
+    assert enviados(acoes) == [{"tipo": "conversa_reiniciada", "id": 5}]
+    assert enviados(ped.reiniciar_conversa(ConversaReiniciar())) == [{"tipo": "conversa_reiniciada"}]
+
+
+@pytest.mark.parametrize("fase", ["a_gravar", "a_transcrever", "a_perguntar"])
+def test_conversa_reiniciar_com_pedido_ativo_da_ocupado_com_id(ped: Pedidos, fase: str) -> None:
+    gravar(ped)
+    if fase != "a_gravar":
+        ped.fim(AudioFim(1))
+    if fase == "a_perguntar":
+        ped.concluir(1, Transcricao("ok", "pt"))
+    assert ped.fase.value == fase
+    acoes = ped.reiniciar_conversa(ConversaReiniciar(id=5))
+    assert enviados(acoes) == [{"tipo": "erro", "codigo": "ocupado", "mensagem": "pedido ativo", "id": 5}]
+    assert not any(isinstance(a, ReiniciarConversa) for a in acoes)
+    assert ped.ativo == 1 and ped.fase.value == fase  # o pedido continua
+
+
+def test_um_so_terminal_por_pedido_na_v3(ped: Pedidos) -> None:
+    """§8.3.6: transcricao e depois exatamente uma terminal (resposta)."""
+    gravar(ped)
+    msgs: list[dict[str, Any]] = []
+    msgs += enviados(ped.fim(AudioFim(1)))
+    msgs += enviados(ped.concluir(1, Transcricao("ok", "pt")))
+    msgs += enviados(ped.responder(1, "sim"))
+    msgs += enviados(ped.responder(1, "outra vez"))
+    msgs += enviados(ped.opencode_falhou(1, "x"))
+    msgs += enviados(ped.verificar_tempo())
+    assert [m["tipo"] for m in msgs] == ["estado", "transcricao", "resposta"]
+
+
+# ------------------------------------------------- log de pedidos (P2) ---
+# RF-PON-11: cada pedido aceite dá exatamente um RegistarPedido no fim.
+
+
+def registos(acoes: list[Acao]) -> list[RegistarPedido]:
+    return [a for a in acoes if isinstance(a, RegistarPedido)]
+
+
+def test_registo_de_um_pedido_com_resposta(relogio: Relogio) -> None:
+    ped = Pedidos(relogio=relogio, dispositivo="m5s3-a1b2c3")
+    assert registos(ped.inicio(inicio(1))) == []
+    for _ in range(25):  # 2,5 s
+        ped.bloco(BLOCO)
+    relogio.t += 2.5
+    ped.fim(AudioFim(1))
+    relogio.t += 4.0
+    assert registos(ped.concluir(1, Transcricao("Que horas são?", "pt"))) == []
+    relogio.t += 3.0
+    acoes = ped.responder(1, "São " + "x" * 2100)
+    [r] = registos(acoes)
+    assert isinstance(acoes[-1], RegistarPedido)  # depois do Enviar
+    reg = r.registo
+    assert (reg.dispositivo, reg.pedido, reg.resultado, reg.lingua, reg.transcricao) == (
+        "m5s3-a1b2c3", 1, "resposta", "pt", "Que horas são?")
+    assert reg.resposta is not None and reg.resposta.endswith("...") and len(reg.resposta.encode()) <= 2000
+    assert reg.resposta_bytes == 2105  # "São " tem 5 bytes
+    assert (reg.gravacao, reg.stt, reg.opencode, reg.total) == (2.5, 4.0, 3.0, 9.5)
+    assert "Que horas" not in repr(r)
+
+
+@pytest.mark.parametrize("caso", ["cancelar_gravar", "cancelar_stt", "cancelar_opencode", "fechar",
+                                  "curto", "tempo", "stt_falhou", "nao_percebi", "opencode_falhou",
+                                  "opencode_tempo"])
+def test_um_registo_por_pedido_em_todos_os_fins(relogio: Relogio, caso: str) -> None:
+    ped = Pedidos(relogio=relogio, dispositivo="d")
+    acoes: list[Acao] = list(ped.inicio(inicio(1)))
+    if caso == "curto":
+        acoes += ped.bloco(BLOCO)
+        acoes += ped.fim(AudioFim(1))
+        esperado = "audio_curto"
+    elif caso == "tempo":
+        relogio.t += 10
+        acoes += ped.verificar_tempo()
+        esperado = "tempo_esgotado"
+    elif caso == "cancelar_gravar":
+        acoes += ped.cancelar(AudioCancelar(1))
+        esperado = "cancelado"
+    else:
+        for _ in range(10):
+            acoes += ped.bloco(BLOCO)
+        acoes += ped.fim(AudioFim(1))
+        if caso == "cancelar_stt":
+            acoes += ped.cancelar(AudioCancelar(1))
+            esperado = "cancelado"
+        elif caso == "stt_falhou":
+            acoes += ped.falhou(1, "x")
+            esperado = "stt_falhou"
+        elif caso == "nao_percebi":
+            acoes += ped.concluir(1, Transcricao("", "pt"))
+            esperado = "nao_percebi"
+        else:
+            acoes += ped.concluir(1, Transcricao("ok", "en"))
+            if caso == "cancelar_opencode":
+                acoes += ped.cancelar(AudioCancelar(1))
+                esperado = "cancelado"
+            elif caso == "fechar":
+                acoes += ped.fechar()
+                esperado = "ligacao_perdida"
+            elif caso == "opencode_falhou":
+                acoes += ped.opencode_falhou(1, "x")
+                esperado = "opencode_falhou"
+            else:
+                relogio.t += 61
+                acoes += ped.verificar_tempo()
+                esperado = "opencode_tempo_esgotado"
+    acoes += ped.fechar()  # já livre: nada mais
+    [r] = registos(acoes)
+    assert r.registo.resultado == esperado
+    if caso in ("cancelar_opencode", "fechar", "opencode_falhou", "opencode_tempo"):
+        assert (r.registo.transcricao, r.registo.lingua) == ("ok", "en")
+        assert r.registo.opencode is not None
+
+
+def test_pedidos_recusados_nao_sao_registados(ped: Pedidos) -> None:
+    acoes = ped.inicio(inicio(1, taxa=8000))
+    gravar(ped, 2)
+    acoes += ped.inicio(inicio(3))  # ocupado
+    acoes += ped.fim(AudioFim(9))  # pedido_invalido
+    assert registos(acoes) == []

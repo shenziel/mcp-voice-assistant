@@ -111,6 +111,8 @@ def test_cli_fase0_nao_exige_token(tmp_path: Path) -> None:
         "[servidor]\nredes_permitidas = [\"192.168.1.5/24\"]\n",
         "[servidor]\nredes_permitidas = \"192.168.1.0/24\"\n",
         "[servidor]\nmax_ligacoes = 0\n",
+        "[servidor]\nmax_pendentes_por_ip = 0\n",
+        "[servidor]\nmax_pendentes_por_ip = true\n",
         "[servidor]\ntempo_ola = 0\n",
         "[servidor]\ntempo_inativo = -1\n",
         "[servidor]\nanunciar_mdns = \"sim\"\n",
@@ -136,3 +138,13 @@ def test_env_ignorado_pelo_git() -> None:
         pytest.skip("sem git ou fora do repositório (p. ex. na imagem Docker)")
     r = subprocess.run([git, "-C", str(raiz), "check-ignore", "-q", "ponte/.env"], check=False)
     assert r.returncode == 0
+
+
+def test_max_pendentes_por_ip(tmp_path: Path) -> None:
+    """PROTOCOLO §2 (P5): omissão 2; configurável."""
+    assert carregar_config(_toml(tmp_path)).servidor.max_pendentes_por_ip == 2
+    assert carregar_config(_toml(tmp_path, "[servidor]\nmax_pendentes_por_ip = 5\n")).servidor.max_pendentes_por_ip == 5
+    exemplo = tmp_path / "ponte.toml.example"
+    exemplo.write_bytes((PASTA_PONTE / "ponte.toml.example").read_bytes())
+    c = carregar_config(exemplo)
+    assert (c.servidor.max_ligacoes, c.servidor.max_pendentes_por_ip) == (4, 2)

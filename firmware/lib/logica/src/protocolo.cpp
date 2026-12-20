@@ -121,6 +121,15 @@ MensagemPonte interpretarMensagem(const char* json, size_t tamanho) {
             return m;
         }
         m.tipo = TipoMensagem::Transcricao;
+    } else if (strcmp(tipo, "resposta") == 0) {
+        if (!lerPedido(doc["pedido"], true, m.pedido) ||
+            !lerTexto(doc["texto"], RESPOSTA_MAX_BYTES, m.texto, sizeof(m.texto))) {
+            m.pedido = SEM_PEDIDO;
+            return m;
+        }
+        m.tipo = TipoMensagem::Resposta;
+    } else if (strcmp(tipo, "conversa_reiniciada") == 0) {
+        m.tipo = TipoMensagem::ConversaReiniciada;  // só `id`, já lido acima
     } else {
         m.tipo = TipoMensagem::Desconhecida;
     }
@@ -201,6 +210,15 @@ size_t construirAudioCancelar(char* destino, size_t tamanho, int32_t pedido) {
     JsonDocument doc;
     doc["tipo"] = "audio_cancelar";
     doc["pedido"] = pedido;
+    return escrever(doc, destino, tamanho);
+}
+
+size_t construirConversaReiniciar(char* destino, size_t tamanho, int32_t id) {
+    JsonDocument doc;
+    doc["tipo"] = "conversa_reiniciar";
+    if (id >= 0) {
+        doc["id"] = id;
+    }
     return escrever(doc, destino, tamanho);
 }
 

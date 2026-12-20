@@ -26,12 +26,30 @@ RUN git clone --depth 1 --branch "${WHISPER_CPP_VERSION}" \
         https://github.com/ggml-org/whisper.cpp.git /src/whisper.cpp \
  && test "$(git -C /src/whisper.cpp rev-parse HEAD)" = "${WHISPER_CPP_COMMIT}"
 WORKDIR /src/whisper.cpp
-# Estático e sem otimizações da CPU de build (GGML_NATIVE=OFF): a imagem
-# corre em qualquer x86-64/arm64, não só na máquina que a compilou.
-# WHISPER_BUILD_IS_DEV=OFF: o CMakeLists.txt marca por omissão todas as
-# compilações como "-dev" (mesmo numa tag); aqui é uma versão publicada.
-RUN cmake -B build -DCMAKE_BUILD_TYPE=Release \
-        -DBUILD_SHARED_LIBS=OFF -DGGML_NATIVE=OFF -DWHISPER_BUILD_IS_DEV=OFF \
+# Extensões da CPU (P4, docs/DECISOES.md 2026-12-19; RF-PON-02, RF-PON-03):
+#   avx2     (omissão) AVX, AVX2, FMA, F16C e BMI2 explícitos, sem -march=native:
+#            corre em qualquer x86-64 com AVX2 (Intel Haswell/2013, AMD
+#            Excavator/2015 ou mais recentes). Sem AVX2, o whisper-cli morre
+#            com SIGILL e a ponte responde "stt_falhou".
+#   generico só SSE 4.2 (x86-64-v2): corre em CPUs sem AVX2, muito mais lento.
+#   nativo   GGML_NATIVE=ON (-march=native da máquina do build): só corre
+#            em CPUs iguais ou mais recentes do que a do build.
+# Atenção: no ggml, GGML_NATIVE=OFF sozinho (o que a imagem usava até à
+# Fase 4) já liga AVX/AVX2/FMA/F16C/BMI2 por omissão; "avx2" torna-o
+# explícito. Em arm64 o valor é ignorado (NEON por omissão).
+# Estático. WHISPER_BUILD_IS_DEV=OFF: o CMakeLists.txt marca por omissão
+# todas as compilações como "-dev" (mesmo numa tag); aqui é uma versão publicada.
+ARG WHISPER_CPU=avx2
+RUN case "${WHISPER_CPU}" in \
+      avx2)     cpu="-DGGML_NATIVE=OFF -DGGML_SSE42=ON -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON -DGGML_BMI2=ON" ;; \
+      generico) cpu="-DGGML_NATIVE=OFF -DGGML_SSE42=ON -DGGML_AVX=OFF -DGGML_AVX2=OFF -DGGML_FMA=OFF -DGGML_F16C=OFF -DGGML_BMI2=OFF" ;; \
+      nativo)   cpu="-DGGML_NATIVE=ON" ;; \
+      *) echo "WHISPER_CPU inválido: ${WHISPER_CPU} (avx2, generico ou nativo)" >&2; exit 1 ;; \
+    esac \
+ && if [ "$(uname -m)" != "x86_64" ]; then cpu="-DGGML_NATIVE=OFF"; fi \
+ && echo "whisper.cpp: WHISPER_CPU=${WHISPER_CPU} -> ${cpu}" \
+ && cmake -B build -DCMAKE_BUILD_TYPE=Release \
+        -DBUILD_SHARED_LIBS=OFF ${cpu} -DWHISPER_BUILD_IS_DEV=OFF \
         -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_EXAMPLES=ON \
  && cmake --build build -j"$(nproc)" --target whisper-cli \
  && install -m 0755 build/bin/whisper-cli /usr/local/bin/whisper-cli \
@@ -40,6 +58,8 @@ RUN cmake -B build -DCMAKE_BUILD_TYPE=Release \
 
 # ---------------------------------------------------------------- runtime ---
 FROM ${PYTHON_IMAGE} AS runtime
+ARG WHISPER_CPU=avx2
+LABEL org.opencontainers.image.description="Ponte de voz" ponte.whisper_cpu="${WHISPER_CPU}"
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -95,7 +115,8 @@ ARG GID=1000
 # scripts/, README.md nem configuração local.
 COPY --chown=root:root __init__.py __main__.py audio.py config.py motores.py \
      opencode_cliente.py pipeline.py processos.py \
-     protocolo.py pedidos.py rede.py servidor.py anuncio.py ponte.toml.example /app/ponte/
+     protocolo.py pedidos.py conversas.py registo_pedidos.py rede.py servidor.py anuncio.py \
+     ponte.toml.example /app/ponte/
 COPY --chown=root:root stt /app/ponte/stt
 COPY --chown=root:root tts /app/ponte/tts
 USER ${UID}:${GID}

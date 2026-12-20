@@ -1,5 +1,5 @@
 // Texto para o ecrã: os tipos de letra atuais só têm ASCII (docs/PROTOCOLO.md,
-// secção 8.4; RF-DIS-07). C++ puro, testa-se no computador.
+// secções 8.4 e 9.4; RF-DIS-07, RF-DIS-08). C++ puro, testa-se no computador.
 #pragma once
 
 #include <cstddef>
@@ -37,5 +37,21 @@ struct QuebraLinhas {
 // encurtada para caber "..." a seguir e `cortado` fica a true.
 QuebraLinhas quebrarLinhas(const char* texto, int32_t largura_max, MedirLargura medir,
                            void* contexto, LinhaTexto* destino, size_t max_linhas);
+
+struct PaginaTexto {
+    size_t linhas;   // linhas desta página preenchidas em `destino` (0 a linhas_pagina)
+    size_t pagina;   // a página devolvida, de 0 a paginas-1
+    size_t paginas;  // total, sempre >= 1 (texto vazio: uma página sem linhas)
+};
+
+// Paginação para um tipo de letra de largura fixa (secção 9.4, RF-DIS-08): parte
+// `texto` (ASCII, terminado em '\0') em linhas de até `colunas` caracteres, com
+// as mesmas regras de quebrarLinhas (quebra nos espaços, palavra maior do que a
+// linha partida à força), e agrupa-as em páginas de `linhas_pagina` linhas.
+// `pagina` dá a volta (circular): pagina % paginas. `destino` pode ser nullptr
+// para só contar as páginas; senão tem de ter `linhas_pagina` lugares.
+// Com `colunas` ou `linhas_pagina` a 0 devolve {0, 0, 1}.
+PaginaTexto paginar(const char* texto, size_t colunas, size_t linhas_pagina, size_t pagina,
+                    LinhaTexto* destino);
 
 }  // namespace logica

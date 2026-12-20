@@ -58,7 +58,7 @@ def connect(url: str, **kw: Any) -> Any:
     return _connect(url, logger=_log_cliente, **kw)
 
 
-def _ola(token: str | None = TOKEN, versao: Any = 2, dispositivo: str = "m5s3-a1b2c3") -> str:
+def _ola(token: str | None = TOKEN, versao: Any = 3, dispositivo: str = "m5s3-a1b2c3") -> str:
     # Token primeiro: o websockets trunca os frames no log DEBUG, e um token no
     # fim do JSON esconderia uma fuga.
     m: dict[str, Any] = {} if token is None else {"token": token}
@@ -99,7 +99,7 @@ def test_ola_valido_recebe_bem_vindo() -> None:
         async with ponte() as url, connect(f"{url}/ws") as ws:
             await ws.send(_ola())
             r = await receber(ws)
-            assert r["tipo"] == "bem_vindo" and r["versao"] == 2 and isinstance(r.get("ponte"), str)
+            assert r["tipo"] == "bem_vindo" and r["versao"] == 3 and isinstance(r.get("ponte"), str)
     correr(cenario)
 
 
@@ -133,9 +133,9 @@ def test_token_valido_nunca_aparece_no_log(caplog: pytest.LogCaptureFixture) -> 
 
 # ------------------------------------------------------------- critério 3 ---
 
-@pytest.mark.parametrize("versao", [1, 3])
+@pytest.mark.parametrize("versao", [1, 2, 4])
 def test_versao_nao_suportada_fecha_4002(versao: int) -> None:
-    """Fase 3, critério 1: a ponte aceita só a versão 2 (PROTOCOLO §5)."""
+    """Fase 4: a ponte aceita só a versão 3; a 2 é recusada com 4002 (PROTOCOLO §5)."""
     async def cenario() -> None:
         async with ponte() as url, connect(f"{url}/ws") as ws:
             await ws.send(_ola(versao=versao))
@@ -337,7 +337,7 @@ def test_ola_com_token_surrogate_fecha_4001() -> None:
     """RF-CFG-04, PROTOCOLO §7: token inválido dá `erro token_invalido` e 4001."""
     async def cenario() -> None:
         async with ponte() as url, connect(f"{url}/ws") as ws:
-            await ws.send('{"tipo":"ola","versao":2,"token":"\\ud800","dispositivo":"m5s3-a1b2c3"}')
+            await ws.send('{"tipo":"ola","versao":3,"token":"\\ud800","dispositivo":"m5s3-a1b2c3"}')
             assert (await receber(ws))["codigo"] == "token_invalido"
             assert await fecho(ws) == 4001
     correr(cenario)
@@ -350,7 +350,7 @@ def test_firmware_no_log_nao_injeta_linhas(caplog: pytest.LogCaptureFixture) -> 
 
     async def cenario() -> None:
         async with ponte() as url, connect(f"{url}/ws") as ws:
-            await ws.send(json.dumps({"token": TOKEN, "tipo": "ola", "versao": 2,
+            await ws.send(json.dumps({"token": TOKEN, "tipo": "ola", "versao": 3,
                                       "dispositivo": "m5s3-a1b2c3", "firmware": firmware}))
             assert (await receber(ws))["tipo"] == "bem_vindo"
     correr(cenario)

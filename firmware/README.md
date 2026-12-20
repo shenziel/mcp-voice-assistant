@@ -1,8 +1,8 @@
-# Firmware da M5StickS3 (Fase 3)
+# Firmware da M5StickS3 (Fase 4)
 
 Mostra no ecrã a bateria, o estado do Wi-Fi e da ponte, e volta a ligar-se sozinho à rede (Fase 1: RF-DIS-12, RF-ERR-01, RF-CFG-08).
 
-Liga-se à ponte por WebSocket, segundo `docs/PROTOCOLO.md`, agora na **versão 2** (Fase 2: RF-PON-01, RF-CFG-01, RF-CFG-02, RF-CFG-04, RF-ERR-02):
+Liga-se à ponte por WebSocket, segundo `docs/PROTOCOLO.md`, agora na **versão 3** (Fase 2: RF-PON-01, RF-CFG-01, RF-CFG-02, RF-CFG-04, RF-ERR-02):
 
 - Encontra a ponte por mDNS (`ponte.local`). Se falhar, usa o `PONTE_HOST`, que fica guardado na NVS.
 - Autentica-se com o token e mantém a ligação viva com um `ping` a cada 15 s.
@@ -14,11 +14,20 @@ Na Fase 3, grava a pergunta e mostra a transcrição (RF-DIS-01 a RF-DIS-05, RF-
 - Os primeiros 0,5 s ficam só na placa. Se largares antes, nada é enviado e o ecrã volta ao que estava.
 - A partir de 0,5 s, a placa envia `audio_inicio` e o áudio à ponte em blocos de 100 ms (3200 bytes), enquanto gravas.
 - Ao largar (ou aos 30 s), envia `audio_fim`. A ponte transcreve e devolve o texto. Para não cortar a última sílaba, o bloco que estava a gravar quando largaste vai inteiro (inclui até 100 ms depois de largar), e o `audio_fim` sai logo a seguir (até 100 ms de espera).
-- Só há um pedido de cada vez: enquanto a ponte não responde, carregar no botão A não faz nada.
+- Só há um pedido de cada vez: enquanto a ponte não responde, carregar no botão A mostra `Ocupado` durante 2 s e não grava.
 - Sem ponte ligada, o botão A não grava.
-- A placa já não envia ecos de teste. O toque curto no **botão B** fica livre até à Fase 4.
+- A placa já não envia ecos de teste.
 
-O ecrã (240 x 135) tem três linhas de estado e, por baixo, a área do pedido:
+Na Fase 4, a ponte envia a transcrição ao opencode e devolve a resposta em texto (RF-DIS-08, RF-DIS-11, RF-ERR-04, RF-ERR-08; protocolo v3, secção 9):
+
+- A `transcricao` deixou de terminar o pedido: aparece `PT: …` com `A pensar` por baixo, e o pedido só acaba com a `resposta` ou um `erro`.
+- A resposta (até 2000 bytes) fica no ecrã até ao pedido seguinte ou a um reinício. Se não couber, é dividida em páginas, com o indicador `p/n` no canto de cima, à direita.
+- **Toque curto no botão B** (o do lado): página seguinte. Depois da última, volta à primeira. Sem resposta no ecrã não faz nada.
+- **Pressão longa (2 s) no botão B**, com a ponte ligada e sem pedido: envia `conversa_reiniciar`. Quando a ponte confirma, aparece `Conversa nova`, e a pergunta seguinte já não tem o contexto das anteriores. Sem ponte ligada não faz nada.
+- Com um pedido por terminar (ou um reinício à espera da ponte), o botão A e a pressão longa no B mostram `Ocupado` durante 2 s e não enviam nada. Depois volta o ecrã que estava.
+- Tempos limite da placa (secção 8.3, regra 10): 130 s sem transcrição depois de largar o botão, ou 70 s sem resposta depois da transcrição. Nos dois casos a placa envia `audio_cancelar` e mostra `Erro: repete`. A ponte desiste do opencode aos 60 s, por isso normalmente chega antes `Nao consegui responder`. Se a ponte não confirmar o reinício em 5 s, também aparece `Erro: repete`.
+
+O ecrã (240 x 135) tem três linhas de estado e, por baixo, a área do pedido. Quando há uma resposta, muda para o modo resposta (ver a seguir).
 
 | Linha | Exemplo |
 | --- | --- |
@@ -32,16 +41,28 @@ O ecrã (240 x 135) tem três linhas de estado e, por baixo, a área do pedido:
 | A gravar (também nos primeiros 0,5 s) | `A ouvir 3s` (segundos gravados) |
 | Largado antes de 0,5 s | Volta ao que estava, sem mensagem |
 | A ponte recebeu o áudio | `A transcrever` |
-| Transcrição | `PT: Que horas sao?` ou `EN: What time is it?`, sem acentos (á→a, ç→c) e com quebra de linha. Se não couber em duas linhas, usa uma letra mais pequena (três linhas) e acaba em `...`; o scroll fica para a Fase 4 |
+| Transcrição | `PT: Que horas sao?` ou `EN: What time is it?`, sem acentos (á→a, ç→c) e com quebra de linha, e `A pensar` por baixo. Se não couber numa linha, usa uma letra mais pequena (duas linhas) e acaba em `...` |
+| Resposta | Modo resposta (ver a seguir) |
 | Sem fala | `Nao percebi` |
-| A ponte está ocupada com outro pedido | `Ocupado` |
+| A ponte está ocupada com outro pedido, ou botão com um pedido por terminar | `Ocupado` (o do botão dura 2 s) |
 | Áudio curto demais para a ponte | `Curto demais` |
-| Outro erro da ponte, ou 130 s sem resposta | `Erro: repete` |
+| O opencode não respondeu em 60 s | `Nao consegui responder` |
+| O opencode falhou (desligado, palavra-passe errada, resposta vazia) | `Erro: opencode` |
+| Outro erro da ponte, 130 s sem transcrição, 70 s sem resposta, ou reinício sem confirmação em 5 s | `Erro: repete` |
+| Conversa reiniciada | `Conversa nova` |
 | A ligação caiu, um envio falhou ou a fila de áudio (2 s) encheu | `Repete o pedido` |
+
+**Modo resposta** (RF-DIS-08). A área do pedido só tem 55 px (três linhas), pouco para uma resposta de até 2000 caracteres. Por isso a resposta ocupa o ecrã quase todo:
+
+- Em cima, uma linha de estado: `Ponte: ligada` (ou o estado da ponte, ou o do Wi-Fi se não houver rede) e, à direita, `p/n` quando há mais de uma página.
+- Por baixo de um traço, uma página de 7 linhas com 29 caracteres cada, no tipo de letra de largura fixa `AsciiFont8x16` (8 x 16 px): (240 - 2 x 4 px de margem) / 8 = 29 colunas e (135 - 19 px da linha de estado) / 16 = 7 linhas, ou seja, cerca de 200 caracteres por página (uma resposta de 2000 caracteres tem cerca de 10 a 12 páginas, conforme o tamanho das palavras).
+- A resposta é transliterada como a transcrição e partida por palavras. Uma palavra com mais de 29 letras é partida à força. As mudanças de linha da resposta passam a espaços.
+- A bateria não aparece neste modo. As três linhas de estado voltam quando a resposta sai do ecrã (pedido seguinte ou `Conversa nova`).
+- No arranque, a placa confirma estas contas com as medidas reais do ecrã e do tipo de letra. Se não baterem, aparece um erro `Ecra: ...` no registo série.
 
 Se a ligação cair a meio de um pedido com o botão ainda carregado, a placa só volta a gravar depois de largares e carregares de novo.
 
-A linha dos gestos da Fase 1 e a do eco da Fase 2 saíram do ecrã, para dar lugar à transcrição. Os gestos continuam no registo série (`Entrada: botao A carregado`).
+A linha dos gestos da Fase 1 e a do eco da Fase 2 saíram do ecrã, para dar lugar à transcrição. Os gestos continuam no registo série (`Entrada: botao A carregado`, `Entrada: botao B curto`, `Entrada: botao B longo`).
 
 ## Instalar
 
@@ -132,7 +153,7 @@ Depois, no WSL2, confirma com `ls /dev/ttyACM*` e usa os comandos do Linux. A pl
 
 | Pasta | Conteúdo |
 | --- | --- |
-| `lib/logica/` | Gestos, máquinas de estados do Wi-Fi, da ponte e do pedido de áudio, mensagens JSON do protocolo e texto do ecrã (transliteração e quebra de linha), em C++ puro |
+| `lib/logica/` | Gestos, máquinas de estados do Wi-Fi, da ponte e do pedido (áudio, resposta, reinício da conversa, `Ocupado`), mensagens JSON do protocolo e texto do ecrã (transliteração, quebra de linha e paginação), em C++ puro |
 | `src/` | Tarefas FreeRTOS: entrada (botões e bateria), áudio (microfone), Wi-Fi, ponte e ecrã, ligadas por filas; `config_ponte.cpp` lê e grava a NVS |
 | `test/` | Testes da lógica, com Unity |
 
@@ -145,21 +166,21 @@ Ponte: tentativa 1, a resolver ponte.local
 Ponte: a ligar a ws://192.168.1.20:8765/ws (via mDNS)
 Ponte: WebSocket aberto
 Ponte: ola enviado (dispositivo m5s3-a1b2c3)
-Ponte: bem_vindo (versao 2)
+Ponte: bem_vindo (versao 3)
 ```
 
 Se o mDNS falhar, aparece `mDNS sem resposta` e depois `(via NVS)`. Se a ponte estiver desligada ou inalcançável, aparece `ligacao TCP falhou`: cada tentativa faz uma só ligação TCP (no máximo 3 s) e a espera seguinte começa logo. Quando a ligação fecha, aparece o código, se for conhecido, e a espera até à próxima tentativa (`nova tentativa daqui a 2 s`).
 
 A biblioteca WebSocket (links2004) não indica o código com que a ponte fecha a ligação. Os códigos 4001 e 4002 deduzem-se da mensagem `erro` que a ponte envia sempre antes desse fecho (`token_invalido` ou `versao_incompativel`).
 
-## Tarefas e memória (Fase 3)
+## Tarefas e memória (Fase 4)
 
 | Tarefa | Prioridade | O que faz | Único dono de |
 | --- | --- | --- | --- |
 | `mic_task` (do M5Unified) | 5 | Lê o I2S por DMA e enche os buffers pedidos | o canal I2S do microfone |
 | `audio` | 4 | Pede ao microfone blocos de 100 ms e põe-nos na fila de áudio | `M5.Mic` (depois do arranque) |
-| `entrada` | 3 | Botões e bateria; manda os gestos do botão A à ponte | `M5.update()`, `M5.Power` (I2C interno) |
-| `ponte` | 2 | WebSocket, máquina da ponte e máquina do pedido; envia o áudio | cliente WebSocket, mDNS |
+| `entrada` | 3 | Botões e bateria; manda os gestos dos dois botões à ponte | `M5.update()`, `M5.Power` (I2C interno) |
+| `ponte` | 2 | WebSocket, máquina da ponte e máquina do pedido (também a página da resposta e o reinício); envia o áudio | cliente WebSocket, mDNS |
 | `wifi` | 2 | Ligação Wi-Fi | `WiFi` |
 | `ecra` | 1 | Desenha o ecrã | `M5.Display` |
 
@@ -171,6 +192,40 @@ A biblioteca WebSocket (links2004) não indica o código com que a ponte fecha a
   - Com o microfone parado (o caso normal), o primeiro bloco começa com o que o I2S já tinha na fila de DMA: até 8 x 128 tramas a 32 kHz (16 kHz com sobreamostragem 2), cerca de 32 ms antes de carregares.
 - A fila de áudio (20 blocos, 2 s, 64 KB), os buffers do microfone e o pré-buffer da ponte ficam na PSRAM. O registo série mostra a memória livre no arranque.
 - O altifalante continua desligado: partilha o ES8311 e os sinais do I2S com o microfone, e entra na Fase 5.
+- A resposta (até 2 KB) passa da tarefa da ponte para a do ecrã por uma caixa de um lugar (`xQueueOverwrite`), com a página atual. A página muda na máquina do pedido (tarefa da ponte) e o ecrã só desenha. A paginação é recalculada em cada desenho, para não guardar as linhas todas.
+- Memória estática na Fase 4: 66 108 bytes de RAM (mais 6 KB do que na Fase 3, sobretudo os buffers de 2 KB da resposta) e 1 474 211 bytes de Flash (mais 17 KB). A caixa do ecrã ocupa mais 2 KB no arranque.
+
+## Testar a Fase 4 na placa
+
+Testado na placa a 2026-12-20 (testes 1, 2, 3, 5, 6, 8 com o opencode parado, e 9): perguntas em pt e en, paginação `1/2`, "Ocupado", contexto e "Conversa nova", "Erro: opencode" e ponte parada durante "A pensar". Ficaram por testar na placa o 7 e o tempo esgotado do 8.
+
+É preciso a ponte (`ponte/`, protocolo v3) e o `opencode serve` a correr (ver `ponte/README.md` e `mcp/opencode/README.md`), e o `pio device monitor` aberto:
+
+1. Espera por `Ponte: ligada`. No registo aparece `bem_vindo (versao 3)`. Com uma ponte antiga (v2), o ecrã mostra `Ponte: versao incompat.`.
+2. Pergunta "Quanto é 2 mais 2?". O ecrã mostra `A ouvir`, `A transcrever`, depois `PT: Quanto e 2 mais 2?` com `A pensar` por baixo e, por fim, a resposta no modo resposta. No registo: `transcricao (pt, … bytes), a pensar` e `resposta (… bytes)`.
+3. Pede uma resposta longa ("Explica em pormenor como funciona um arco-íris"). Aparece `1/n` no canto. Cada toque curto no botão B avança uma página (`Resposta: pagina 2/n` no registo). Depois da última, volta a `1/n`.
+4. Com uma resposta curta (uma página), o toque curto no B não faz nada. Depois de `Nao percebi` também não.
+5. Faz uma pergunta e, enquanto aparece `A pensar`, carrega no botão A: `Ocupado` durante 2 s, depois volta `A pensar`. No log da ponte não aparece nenhum `audio_inicio` novo. Repete com a pressão longa no B: `Ocupado` e nenhum `conversa_reiniciar` no registo.
+6. Pergunta "O meu nome é Ana", depois "Como me chamo?": a resposta deve lembrar o nome (a conversa mantém-se). Mantém o B carregado 2 s: `Conversa nova` (no registo, `conversa_reiniciar (id 1)` e `conversa_reiniciada (id 1)`). Pergunta de novo "Como me chamo?": já não deve saber.
+7. Com a ponte desligada, a pressão longa no B não faz nada (`reinicio ignorado (ponte nao ligada)`).
+8. Para o `opencode serve` e faz uma pergunta: `Erro: opencode`. Para simular o tempo esgotado, baixa `[opencode].tempo_limite` na ponte e faz uma pergunta longa: `Nao consegui responder`.
+9. Para a ponte enquanto aparece `A pensar`: `Repete o pedido`, depois `Ponte indisponivel`.
+
+Exemplo de registo de um pedido com resposta (sem o prefixo de cada linha):
+
+```
+Entrada: botao A carregado
+Pedido 4: audio_inicio
+Entrada: botao A largado
+Pedido 4: audio_fim (largado), 51200 bytes enviados (1600 ms), pico 32752
+Pedido 4: a transcrever
+Pedido 4: transcricao (pt, 21 bytes), a pensar
+Pedido 4: resposta (412 bytes)
+Entrada: botao B curto
+Resposta: pagina 2/3
+```
+
+O texto da transcrição e o da resposta nunca vão para o registo série, só o tamanho.
 
 ## Testar a Fase 3 na placa
 

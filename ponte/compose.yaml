@@ -6,9 +6,13 @@
 #   docker compose -f ponte/compose.yaml run --rm testes
 # Antes: cp ponte/.env.example ponte/.env (com PONTE_TOKEN) ;
 #        cp ponte/ponte.toml.example ponte/ponte.toml ;
-#        ponte/scripts/descarregar_modelos.sh  (cria também ponte/trabalho/)
+#        ponte/scripts/descarregar_modelos.sh  (cria também ponte/trabalho/ e
+#        ponte/registos/, esta com 0700)
 # UID/GID do utilizador do contentor: PONTE_UID/PONTE_GID (omissão 1000), para
-# os ficheiros em trabalho/ ficarem com o dono certo.
+# os ficheiros em trabalho/ e registos/ ficarem com o dono certo.
+# O opencode serve da voz corre no anfitrião, em 127.0.0.1:4096 (serviço
+# opencode-voz, mcp/opencode); com network_mode: host, a ponte chega-lhe por
+# OPENCODE_URL=http://127.0.0.1:4096 (ponte/.env).
 
 x-ponte-comum: &comum
   build: &build
@@ -16,6 +20,8 @@ x-ponte-comum: &comum
     args:
       UID: ${PONTE_UID:-1000}
       GID: ${PONTE_GID:-1000}
+      # Extensões da CPU do whisper.cpp (Dockerfile): avx2 (omissão), generico ou nativo.
+      WHISPER_CPU: ${WHISPER_CPU:-avx2}
   # Segredos só em tempo de execução, nunca na imagem (RF-CFG-08).
   env_file:
     - path: .env
@@ -52,6 +58,16 @@ services:
     # a bridge do Docker, e assim a ponte vê o IP real do cliente para o filtro
     # de redes_permitidas (RF-CFG-01, RF-CFG-05). Porta 8765 sem "ports".
     network_mode: host
+    volumes:
+      - *vol_config
+      - *vol_modelos
+      - *vol_vozes
+      - *vol_trabalho
+      # Log de pedidos (RF-PON-11): o único sítio com escrita permanente, porque
+      # o contentor é read_only. Pasta 0700 do PONTE_UID, criada pelo
+      # descarregar_modelos.sh; ficheiros 0600 com 14 dias de retenção.
+      # Guarda o que foi dito em casa e as respostas: fora do git (.gitignore).
+      - {type: bind, source: ./registos, target: /app/ponte/registos, bind: {create_host_path: false}}
     command: ["python3", "-m", "ponte.servidor"]
 
   testes:

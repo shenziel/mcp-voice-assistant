@@ -4,8 +4,9 @@
 
 #include "mensagens.h"
 
-// Os gestos do botão principal (carregar e largar) vão para a tarefa da ponte,
-// que decide se grava (RF-DIS-01, RF-DIS-02). Os do botão secundário só vão
-// para o registo série: o toque curto fica livre até à Fase 4.
+// Os gestos dos dois botões vão para a tarefa da ponte, que decide o que fazer:
+// o principal grava (RF-DIS-01, RF-DIS-02); no secundário, o toque curto muda
+// de página da resposta (RF-DIS-08) e a pressão longa de 2 s reinicia a conversa
+// (RF-DIS-11). Também vão para o registo série.
 // Devolve false se não houver memória para a tarefa.
 bool iniciarTarefaEntrada(QueueHandle_t fila_ecra, QueueHandle_t fila_ponte);

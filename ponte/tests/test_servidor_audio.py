@@ -36,13 +36,14 @@ from ponte.servidor import ServidorPonte
 from ponte.stt.base import ErroSTT, MotorSTT, Transcricao
 from ponte.stt.falso import MotorSTTFalso
 from ponte.stt.whispercpp import MotorWhisperCpp
+from ponte.tests.conftest import OpencodeFalso
 from ponte.tests.test_servidor import TOKEN, connect, correr, fecho, receber
 
 BASE = ConfigServidor(escuta="127.0.0.1", porta=0, tempo_ola=1.0, tempo_inativo=5.0, anunciar_mdns=False)
 BLOCO = 3200  # 100 ms
 
 
-def _ola(versao: int = 2) -> str:
+def _ola(versao: int = 3) -> str:
     return json.dumps({"token": TOKEN, "tipo": "ola", "versao": versao, "dispositivo": "m5s3-a1b2c3"})
 
 
@@ -120,6 +121,7 @@ async def ponte(
     pasta_tmp.mkdir(exist_ok=True)
     srv_cfg = replace(BASE, **{k: kw.pop(k) for k in list(kw) if hasattr(BASE, k)})
     cfg = config if config is not None else Config(stt="falso", servidor=srv_cfg)
+    kw.setdefault("opencode", OpencodeFalso())  # nunca o opencode real
     srv = ServidorPonte(cfg, TOKEN, stt=stt, pasta_tmp=pasta_tmp, **kw)
     await srv.iniciar()
     try:
@@ -133,7 +135,7 @@ async def ligado(srv: ServidorPonte) -> AsyncIterator[ClientConnection]:
     async with connect(f"ws://127.0.0.1:{srv.porta}/ws", compression=None) as ws:
         await ws.send(_ola())
         r = await receber(ws)
-        assert r == {"tipo": "bem_vindo", "versao": 2, "ponte": r["ponte"]}
+        assert r == {"tipo": "bem_vindo", "versao": 3, "ponte": r["ponte"]}
         yield ws
 
 
@@ -163,7 +165,7 @@ def vazia(pasta: Path) -> bool:
 
 # ------------------------------------------------------------ critério 1 ---
 
-@pytest.mark.parametrize(("versao", "esperado"), [(1, 4002), (2, None)])
+@pytest.mark.parametrize(("versao", "esperado"), [(1, 4002), (2, 4002), (3, None)])
 def test_1_versao(tmp_path: Path, versao: int, esperado: int | None) -> None:
     async def cenario() -> None:
         async with ponte(MotorGravador(), tmp_path / "tmp") as srv:
@@ -171,16 +173,16 @@ def test_1_versao(tmp_path: Path, versao: int, esperado: int | None) -> None:
                 await ws.send(_ola(versao))
                 r = await receber(ws)
                 if esperado is None:
-                    assert (r["tipo"], r["versao"]) == ("bem_vindo", 2)
+                    assert (r["tipo"], r["versao"]) == ("bem_vindo", 3)
                 else:
                     assert r["codigo"] == "versao_incompativel"
                     assert await fecho(ws) == esperado
     correr(cenario)
 
 
-def test_mdns_anuncia_versao_2() -> None:
+def test_mdns_anuncia_versao_3() -> None:
     from ponte.anuncio import criar_service_info
-    assert criar_service_info(enderecos=["192.168.1.2"]).properties[b"versao"] == b"2"
+    assert criar_service_info(enderecos=["192.168.1.2"]).properties[b"versao"] == b"3"
 
 
 # ------------------------------------------------------------ critério 2 ---
@@ -209,6 +211,7 @@ def test_wav_temporario_por_omissao_em_tmp() -> None:
 
 
 def test_varios_pedidos_seguidos_na_mesma_ligacao(tmp_path: Path) -> None:
+    """v3: cada pedido termina com `resposta` (§8.3.6, §9.2)."""
     stt = MotorGravador()
 
     async def cenario() -> None:
@@ -216,9 +219,52 @@ def test_varios_pedidos_seguidos_na_mesma_ligacao(tmp_path: Path) -> None:
             for pedido in (1, 2, 3):
                 await enviar_pedido(ws, pedido, audio(6))
                 assert (await receber(ws))["tipo"] == "estado"
-                assert (await receber(ws))["pedido"] == pedido
+                assert (await receber(ws))["tipo"] == "transcricao"
+                r = await asyncio.wait_for(receber(ws), 2)
+                assert (r["tipo"], r["pedido"]) == ("resposta", pedido)
     correr(cenario)
     assert len(stt.chamadas) == 3
+
+
+def test_v3_pedido_fica_ativo_depois_da_transcricao(tmp_path: Path) -> None:
+    """v3 (§8.3.3, §9.3.4-5): depois da `transcricao` o pedido continua ativo
+    (outro `audio_inicio` dá `ocupado`); `audio_cancelar` liberta-o sem resposta
+    e pede ao opencode que pare."""
+    stt = MotorGravador()
+    oc = OpencodeFalso(atraso=5)
+
+    async def cenario() -> None:
+        async with ponte(stt, tmp_path / "tmp", opencode=oc) as srv, ligado(srv) as ws:
+            for pedido in (1, 2, 3):
+                await enviar_pedido(ws, pedido, audio(6))
+                assert (await receber(ws))["tipo"] == "estado"
+                assert (await receber(ws))["tipo"] == "transcricao"
+                await ws.send(inicio(100 + pedido))
+                r = await receber(ws)
+                assert (r["codigo"], r["pedido"]) == ("ocupado", 100 + pedido)
+                await ws.send(json.dumps({"tipo": "audio_cancelar", "pedido": pedido}))
+                await sem_mensagem(ws)
+    correr(cenario)
+    assert len(stt.chamadas) == 3
+    assert oc.interrompidas == ["ses_1"] * 3 and oc.canceladas == 3
+
+
+def test_v3_conversa_reiniciar(tmp_path: Path) -> None:
+    """§9.1: sem pedido ativo -> `conversa_reiniciada`; com pedido ativo ->
+    `erro ocupado` com o `id` e sem `pedido`; a ligação mantém-se."""
+    async def cenario() -> None:
+        async with ponte(MotorGravador(), tmp_path / "tmp", opencode=OpencodeFalso(atraso=5)) as srv, \
+                ligado(srv) as ws:
+            await ws.send('{"tipo":"conversa_reiniciar","id":5}')
+            assert await receber(ws) == {"tipo": "conversa_reiniciada", "id": 5}
+            await enviar_pedido(ws, 1, audio(6))
+            assert (await receber(ws))["tipo"] == "estado"
+            assert (await receber(ws))["tipo"] == "transcricao"
+            await ws.send('{"tipo":"conversa_reiniciar","id":6}')
+            assert await receber(ws) == {"tipo": "erro", "codigo": "ocupado", "mensagem": "pedido ativo", "id": 6}
+            await ws.send('{"tipo":"ping","id":7}')
+            assert await receber(ws) == {"tipo": "pong", "id": 7}
+    correr(cenario)
 
 
 # ------------------------------------------------------------ critério 3 ---
@@ -283,9 +329,15 @@ DOIS_BLOCOS = por_blocos(3500, *[600] * 12, 3000, 3000, *[600] * 14, 3500)
 
 
 async def terminal_unica(ws: ClientConnection, pedido: int) -> dict[str, Any]:
-    """estado a_transcrever, uma mensagem terminal e mais nada (§8.3.6)."""
+    """estado a_transcrever, uma mensagem terminal e mais nada (§8.3.6).
+
+    v3: depois de uma ``transcricao`` vem a ``resposta`` terminal (§9.2); a
+    função devolve a ``transcricao``, para os testes do STT verem o texto."""
     assert await receber(ws) == {"tipo": "estado", "pedido": pedido, "estado": "a_transcrever"}
     r = await receber(ws)
+    if r["tipo"] == "transcricao":
+        t = await receber(ws)
+        assert (t["tipo"], t["pedido"]) == ("resposta", pedido)
     await sem_mensagem(ws)
     return r
 
@@ -986,7 +1038,7 @@ def test_11_motor_falso_pela_configuracao_de_ponta_a_ponta(tmp_path: Path) -> No
     (tmp_path / "tmp").mkdir()
 
     async def cenario() -> None:
-        srv = ServidorPonte(cfg, TOKEN, pasta_tmp=tmp_path / "tmp")
+        srv = ServidorPonte(cfg, TOKEN, pasta_tmp=tmp_path / "tmp", opencode=OpencodeFalso())
         await srv.iniciar()
         try:
             async with ligado(srv) as ws:

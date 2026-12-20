@@ -13,9 +13,9 @@
 
 constexpr int8_t BATERIA_DESCONHECIDA = -1;
 
-// Tudo o que chega à tarefa do ecrã. O texto do pedido (até ~1 KB) não vai
-// aqui: fica na caixa do pedido (ver iniciarTarefaEcra) e esta mensagem só
-// avisa que mudou.
+// Tudo o que chega à tarefa do ecrã. O texto do pedido (até 2 KB, com a
+// resposta) não vai aqui: fica na caixa do pedido (ver iniciarTarefaEcra) e esta
+// mensagem só avisa que mudou.
 struct MensagemEcra {
     enum class Tipo : uint8_t { Bateria, Wifi, Ponte, Pedido };
 
@@ -52,17 +52,23 @@ struct MensagemEcra {
     }
 };
 
-// Texto da área do pedido (só ASCII), na caixa do pedido (fila de 1, com xQueueOverwrite).
-struct TextoPedido {
-    char texto[logica::PEDIDO_TEXTO_ECRA];
-};
+// Conteúdo da área do pedido (só ASCII, com a página da resposta), na caixa do
+// pedido: fila de 1 logica::EcraPedido, escrita com xQueueOverwrite.
+using TextoPedido = logica::EcraPedido;
+
+// Página da resposta no ecrã (PROTOCOLO.md secção 9.4, RF-DIS-08): tipo de letra
+// de largura fixa AsciiFont8x16 (8 x 16 px) no ecrã de 240 x 135, com uma linha
+// de estado em cima. As contas estão em tarefa_ecra.cpp, que confirma estes
+// valores com as medidas reais do ecrã no arranque.
+constexpr size_t RESPOSTA_COLUNAS = 29;  // (240 - 2 x 4 px de margem) / 8 px
+constexpr size_t RESPOSTA_LINHAS = 7;    // (135 - 19 px da linha de estado) / 16 px
 
 // Tudo o que chega à tarefa da ponte vindo das outras tarefas.
 struct AvisoPonte {
     enum class Tipo : uint8_t { WifiLigado, WifiPerdido, Gesto, FilaAudioCheia };
 
     Tipo tipo;
-    logica::Gesto gesto;  // Gesto: só os do botão principal
+    logica::Gesto gesto;  // Gesto: dos dois botões
     uint32_t captura;     // FilaAudioCheia
 
     static AvisoPonte deWifi(bool ligado) {

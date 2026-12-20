@@ -1,17 +1,17 @@
 # Protocolo dispositivo ↔ ponte
 
-Versão do protocolo: **2** (Fase 3, áudio e transcrição), aprovada a 2026-12-14. A versão 1 (Fase 2, só texto) foi aprovada a 2026-12-11 e clarificada a 2026-12-14. A 2026-12-14, as regras 7 e 8 de §8.3 passaram a filtrar silêncio por energia e a tratar línguas fora de `pt`/`en` com uma segunda transcrição forçada em `pt` (inicialmente davam `erro nao_percebi`), sem mudar a versão (só afeta a ponte). Ainda a 2026-12-14, depois dos testes na placa, a regra 7 passou a contar blocos de 100 ms com fala em vez de usar o RMS médio, também sem mudar a versão.
+Versão do protocolo: **3** (Fase 4, resposta do opencode em texto e conversa), aprovada a 2026-12-19. A versão 2 (Fase 3, áudio e transcrição) foi aprovada a 2026-12-14; a versão 1 (Fase 2, só texto) a 2026-12-11, clarificada a 2026-12-14. A 2026-12-14, as regras 7 e 8 de §8.3 passaram a filtrar silêncio por energia (contando blocos de 100 ms com fala) e a tratar línguas fora de `pt`/`en` com uma segunda transcrição forçada em `pt`, sem mudar a versão.
 
 Contrato entre `firmware/` e `ponte/`; só o `arquiteto` o altera e qualquer mudança é registada em `docs/DECISOES.md`.
 
-Requisitos cobertos: RF-PON-01, RF-CFG-01, RF-CFG-02, RF-CFG-04, RF-CFG-05, RF-CFG-08, RF-ERR-02. A partir da versão 2, também RF-DIS-01, RF-DIS-02, RF-DIS-03, RF-DIS-04, RF-DIS-05, RF-DIS-07, RF-PON-02, RF-PON-03, RF-PON-04, RF-PON-05, RF-PON-10 e RF-ERR-03.
+Requisitos cobertos: RF-PON-01, RF-CFG-01, RF-CFG-02, RF-CFG-04, RF-CFG-05, RF-CFG-08, RF-ERR-02. A partir da versão 2, também RF-DIS-01, RF-DIS-02, RF-DIS-03, RF-DIS-04, RF-DIS-05, RF-DIS-07, RF-PON-02, RF-PON-03, RF-PON-04, RF-PON-05, RF-PON-10 e RF-ERR-03. A partir da versão 3, também RF-DIS-08, RF-DIS-11, RF-CON-01, RF-CON-02, RF-CON-03, RF-PON-06, RF-ERR-04 e RF-ERR-08.
 
 ## 1. Descoberta da ponte (RF-CFG-01, RF-CFG-02)
 
 | Item | Valor |
 | --- | --- |
 | Nome mDNS | `ponte.local` (registo A, IPv4) |
-| Serviço mDNS anunciado | `_ponte-voz._tcp.local.`, instância `Ponte de voz`, servidor `ponte.local.`, porta 8765, TXT `versao=2`, `caminho=/ws` |
+| Serviço mDNS anunciado | `_ponte-voz._tcp.local.`, instância `Ponte de voz`, servidor `ponte.local.`, porta 8765, TXT `versao=3`, `caminho=/ws` |
 | Porta por omissão | 8765 (TCP) |
 
 - A ponte anuncia o serviço e o nome `ponte.local` na rede local. O registo SRV serve para diagnóstico (`avahi-browse -rt _ponte-voz._tcp`) e para uso futuro; na v1 o dispositivo só resolve o nome.
@@ -22,7 +22,7 @@ Requisitos cobertos: RF-PON-01, RF-CFG-01, RF-CFG-02, RF-CFG-04, RF-CFG-05, RF-C
 - O dispositivo não guarda em cache, entre tentativas, o IP obtido por mDNS. Se o IP da ponte mudar, a tentativa seguinte apanha o novo.
 - A porta vem da NVS (`porta`); sem valor, usa 8765.
 - Para poder consultar o mDNS, a placa inicia o seu próprio responder mDNS (`MDNS.begin`). Por isso também se anuncia na rede como `<dispositivo>.local` (p. ex. `m5s3-a1b2c3.local`, o mesmo nome do campo `dispositivo` do `ola`).
-- A ponte anuncia em `ponte.local` só os IPv4 das interfaces físicas, lidos uma vez no arranque. Ignora loopback, link-local e as interfaces virtuais cujo nome começa por `docker`, `br-`, `veth`, `virbr`, `cni`, `flannel`, `tun` ou `tap`. Se `escuta` for um IPv4 concreto, anuncia só esse. Se o IP do computador mudar, o anúncio fica errado até a ponte ser reiniciada; recomenda-se uma reserva DHCP no router para o computador da ponte.
+- A ponte anuncia em `ponte.local` só os IPv4 das interfaces físicas. Ignora loopback, link-local e as interfaces virtuais cujo nome começa por `docker`, `br-`, `veth`, `virbr`, `cni`, `flannel`, `tun` ou `tap`. Se `escuta` for um IPv4 concreto, anuncia só esse. A ponte volta a ler esses endereços a cada 30 s. Se mudarem, retira o anúncio e anuncia de novo com os endereços atuais, sem reinício, e regista a mudança numa linha do log. Uma falha do mDNS fica numa só linha do log por mudança de endereços, sem tracebacks repetidos, e não para a ponte. Continua a recomendar-se uma reserva DHCP no router, porque o `host` da NVS (RF-CFG-02) não acompanha a mudança de IP.
 
 ### Configuração no dispositivo (NVS, namespace `ponte`)
 
@@ -47,7 +47,7 @@ Na Fase 2 ainda não há o portal de RF-CFG-03, por isso a fonte destes valores 
   - Depois da autenticação, um frame binário fora de um pedido em gravação é descartado sem resposta. A ponte regista-o no log uma vez por sequência.
   - O dispositivo ignora frames binários recebidos (o áudio da resposta chega na Fase 5).
 - Tamanho máximo de um frame: 4096 bytes, para texto e binário. Acima disso, a ponte fecha com 1009.
-- Ligações simultâneas na ponte: no máximo 4 (configurável). Acima disso, a ponte responde HTTP 503 antes do upgrade. Contam todas as ligações admitidas, desde o pedido HTTP até o TCP fechar, incluindo as que ainda não enviaram `ola` (questão em aberto em `docs/DECISOES.md`).
+- Ligações simultâneas na ponte: no máximo `max_ligacoes` autenticadas (por omissão 4) e no máximo `max_pendentes_por_ip` ainda sem `bem_vindo` vindas do mesmo IP (por omissão 2). Os dois limites são verificados antes do upgrade; acima de qualquer deles, a ponte responde HTTP 503. Uma ligação é pendente desde o pedido HTTP até `bem_vindo` ou ao fecho. Ligações pendentes que se autentiquem ao mesmo tempo podem ultrapassar `max_ligacoes` por pouco tempo.
 
 ## 3. Restrição à rede local (RF-CFG-05)
 
@@ -77,7 +77,7 @@ Na Fase 2 ainda não há o portal de RF-CFG-03, por isso a fonte destes valores 
 - Gera-se o token com `openssl rand -hex 32` (64 caracteres hexadecimais).
 - Uma nova ligação autenticada com o mesmo `dispositivo` fecha a anterior com 4005.
 
-## 5. Mensagens JSON (versão 2)
+## 5. Mensagens JSON (versão 3)
 
 Regras gerais:
 
@@ -92,34 +92,39 @@ Regras gerais:
 
 | tipo | Campos | Descrição |
 | --- | --- | --- |
-| `ola` | `versao` (int, =2), `token` (string), `dispositivo` (string `[a-z0-9-]{1,32}`, p. ex. `m5s3-a1b2c3` com os 3 últimos bytes do MAC), `firmware` (string livre, opcional; ver secção 4) | Primeira mensagem, obrigatória |
+| `ola` | `versao` (int, =3), `token` (string), `dispositivo` (string `[a-z0-9-]{1,32}`, p. ex. `m5s3-a1b2c3` com os 3 últimos bytes do MAC), `firmware` (string livre, opcional; ver secção 4) | Primeira mensagem, obrigatória |
 | `ping` | `id` (opcional) | Mantém a ligação viva (secção 6) |
 | `eco` | `texto` (string UTF-8, 1 a 256 bytes), `id` (opcional) | Diagnóstico de ida e volta (secção 6) |
 | `audio_inicio` | `pedido` (int), `formato` (`"pcm_s16le"`), `taxa` (16000), `canais` (1) | Começa um pedido; os frames binários seguintes são o seu áudio |
 | `audio_fim` | `pedido`, `motivo` (`"largado"` ou `"maximo"`, opcional, só para o log) | Fim da gravação; a ponte transcreve (RF-DIS-02, RF-DIS-04) |
 | `audio_cancelar` | `pedido` | Descarta o pedido; a ponte não responde |
+| `conversa_reiniciar` | `id` (opcional) | Termina a conversa do dispositivo; o pedido seguinte começa uma conversa nova (RF-DIS-11, RF-CON-03; §9) |
 
 ### Ponte → dispositivo
 
 | tipo | Campos | Descrição |
 | --- | --- | --- |
-| `bem_vindo` | `versao` (int, =2), `ponte` (string, versão do software, opcional) | Autenticação aceite |
+| `bem_vindo` | `versao` (int, =3), `ponte` (string, versão do software, opcional) | Autenticação aceite |
 | `pong` | `id` (se veio no `ping`) | Resposta ao `ping` |
 | `eco` | `texto` (o mesmo), `id` (se veio) | Resposta ao `eco` |
 | `estado` | `pedido`, `estado` (`"a_transcrever"`) | O áudio foi aceite e a transcrição começou |
-| `transcricao` | `pedido`, `texto` (string UTF-8 não vazia, máx. 1024 bytes), `lingua` (`"pt"` ou `"en"`) | Texto transcrito (RF-PON-03, RF-PON-04, RF-DIS-07) |
+| `transcricao` | `pedido`, `texto` (string UTF-8 não vazia, máx. 1024 bytes), `lingua` (`"pt"` ou `"en"`) | Texto transcrito (RF-PON-03, RF-PON-04, RF-DIS-07); na versão 3 não é terminal |
+| `resposta` | `pedido`, `texto` (string UTF-8 não vazia, máx. 2000 bytes) | Resposta do opencode; é a mensagem terminal do pedido (RF-DIS-08, RF-PON-06; §9) |
+| `conversa_reiniciada` | `id` (se veio) | Conversa terminada; é enviada mesmo que não houvesse conversa |
 | `erro` | `codigo` (string), `mensagem` (string para o log, opcional), `id` (se o erro se referir a uma mensagem com `id`), `pedido` (se o erro se referir a um pedido) | Erro; só fecha a ligação nos casos da secção 7 |
 
 Códigos de `erro`:
 
 - da ligação: `json_invalido`, `tipo_desconhecido`, `campo_invalido`, `binario_nao_suportado`, `nao_autenticado`, `token_invalido`, `versao_incompativel`;
-- de um pedido, com o campo `pedido`: `ocupado`, `nao_percebi`, `audio_curto`, `audio_longo`, `audio_invalido`, `pedido_invalido`, `tempo_esgotado`, `stt_falhou`.
+- de um pedido, com o campo `pedido`: `ocupado`, `nao_percebi`, `audio_curto`, `audio_longo`, `audio_invalido`, `pedido_invalido`, `tempo_esgotado`, `stt_falhou`, `opencode_falhou`, `opencode_tempo_esgotado`.
+
+`ocupado` também responde a `conversa_reiniciar`, com o `id` e sem `pedido`.
 
 Exemplos:
 
 ```json
-{"tipo":"ola","versao":2,"token":"<64 hex>","dispositivo":"m5s3-a1b2c3","firmware":"0.3.0"}
-{"tipo":"bem_vindo","versao":2,"ponte":"0.3.0"}
+{"tipo":"ola","versao":3,"token":"<64 hex>","dispositivo":"m5s3-a1b2c3","firmware":"0.4.0"}
+{"tipo":"bem_vindo","versao":3,"ponte":"0.4.0"}
 {"tipo":"eco","texto":"teste 1","id":7}
 {"tipo":"erro","codigo":"token_invalido"}
 {"tipo":"audio_inicio","pedido":12,"formato":"pcm_s16le","taxa":16000,"canais":1}
@@ -127,12 +132,17 @@ Exemplos:
 {"tipo":"estado","pedido":12,"estado":"a_transcrever"}
 {"tipo":"transcricao","pedido":12,"texto":"Que horas são?","lingua":"pt"}
 {"tipo":"erro","pedido":12,"codigo":"nao_percebi"}
+{"tipo":"resposta","pedido":12,"texto":"São 10 e meia."}
+{"tipo":"erro","pedido":12,"codigo":"opencode_tempo_esgotado"}
+{"tipo":"conversa_reiniciar","id":5}
+{"tipo":"conversa_reiniciada","id":5}
 ```
 
 **Versões:** acrescentar campos opcionais ou tipos novos não muda `versao`. Remover algo ou mudar o seu significado muda `versao`. A ponte recusa versões não suportadas com 4002.
 
 - A versão 2 mudou o significado dos frames binários depois da autenticação (antes davam `erro binario_nao_suportado`; agora são áudio).
-- A ponte aceita só a versão 2, por isso uma placa ou ponte desatualizada vê-se logo no `ola` (`Ponte: versao incompat.`).
+- A versão 3 mudou o significado de `transcricao`: deixou de ser a mensagem terminal do pedido, que agora é `resposta` ou `erro`.
+- A ponte aceita só a versão 3, por isso uma placa ou ponte desatualizada vê-se logo no `ola` (`Ponte: versao incompat.`).
 
 ## 6. Manter a ligação e religar (RF-ERR-02)
 
@@ -173,13 +183,13 @@ Dispositivo                            Ponte
   | <------------------- {"tipo":"pong"} |
 ```
 
-**Eco:** a mensagem `eco` continua no protocolo como diagnóstico (testes e clientes de depuração). Desde a Fase 3, o firmware não envia ecos: nem o automático depois de `bem_vindo`, nem o do toque curto no botão secundário. Esse toque fica livre até à Fase 4.
+**Eco:** a mensagem `eco` continua no protocolo como diagnóstico (testes e clientes de depuração). Desde a Fase 3, o firmware não envia ecos: nem o automático depois de `bem_vindo`, nem o do toque curto no botão secundário. Desde a versão 3, esse toque faz scroll da resposta (§9.4).
 
 **Keepalive durante um pedido:**
 
-- Continua durante a gravação e a transcrição.
+- Continua durante a gravação, a transcrição e a espera pelo opencode.
 - Os blocos de áudio contam como mensagens para a inatividade (4006).
-- A ponte responde a `ping` mesmo enquanto transcreve.
+- A ponte responde a `ping` mesmo enquanto transcreve ou espera pelo opencode.
 
 ## 7. Fecho da ligação
 
@@ -247,24 +257,25 @@ Dispositivo                                      Ponte
 3. **Um pedido de cada vez por ligação.** Um pedido está ativo desde `audio_inicio` até à sua mensagem terminal ou a `audio_cancelar`.
    - Um `audio_inicio` com outro pedido ativo recebe `erro ocupado` com o `pedido` novo; o ativo continua.
    - O dispositivo nunca começa um pedido sem ter recebido a mensagem terminal do anterior.
+   - Na versão 3, o pedido continua ativo depois de `transcricao`, até `resposta` ou `erro` (§9).
 4. **`pedido`:** escolhido pelo dispositivo; começa em 1 e soma 1 em cada pedido, voltando a 1 depois de 2^31-1. Um `audio_fim` ou `audio_cancelar` cujo `pedido` não é o ativo recebe `erro pedido_invalido` e não tem efeito.
 5. **Validação:**
    - um `audio_inicio` com `formato`, `taxa` ou `canais` diferentes dos de 8.1 recebe `erro audio_invalido` e o pedido não começa;
    - um bloco com número ímpar de bytes descarta o pedido, também com `erro audio_invalido`.
 6. **Mensagem terminal:** cada `audio_inicio`, aceite ou recusado, termina com exatamente uma mensagem com o mesmo `pedido`:
-   - `transcricao`; ou
-   - `erro` com `ocupado`, `nao_percebi`, `audio_curto`, `audio_longo`, `audio_invalido`, `tempo_esgotado` ou `stt_falhou`.
+   - `resposta`; ou
+   - `erro` com `ocupado`, `nao_percebi`, `audio_curto`, `audio_longo`, `audio_invalido`, `tempo_esgotado`, `stt_falhou`, `opencode_falhou` ou `opencode_tempo_esgotado`.
 
-   A exceção é `audio_cancelar`, que não tem resposta. Na Fase 4, a resposta do opencode virá depois de `transcricao`.
+   A `transcricao` é enviada sempre antes de chamar o opencode e não é terminal. A exceção continua a ser `audio_cancelar`, que não tem resposta.
 7. **Sem fala (RF-PON-05):** a ponte divide o áudio em blocos de 100 ms e ignora os primeiros e os últimos 300 ms (cliques do botão ao carregar e ao largar). Se, depois de ignorar as pontas, sobrarem menos de `[stt].blocos_minimos` blocos, usa todos os blocos. Só chama o STT se pelo menos `[stt].blocos_minimos` blocos (por omissão 3, ou seja 0,3 s de fala) tiverem RMS maior ou igual a `[stt].energia_minima` (por omissão 1500); caso contrário, responde `erro nao_percebi` sem chamar o STT. Se a transcrição ficar vazia depois de limpa de anotações como `[BLANK_AUDIO]`, a ponte também responde `erro nao_percebi` e não chama mais nada. Os limiares são configuração da ponte, não do protocolo.
 8. **Língua (RF-PON-03):** é detetada pelo motor de STT. Se não for `pt` nem `en`, a ponte transcreve de novo o mesmo áudio com a língua forçada a `[stt].lingua_alternativa` (por omissão `pt`) e usa esse resultado, com `lingua` = `pt`. Se essa segunda transcrição ficar vazia depois de limpa (regra 7), a resposta é `erro nao_percebi`. As duas passagens contam para o mesmo tempo limite de STT (regra 9, 120 s), e o pedido continua a ter exatamente uma mensagem terminal (regra 6).
 9. **Tempos limite na ponte:**
    - 5 s sem blocos nem `audio_fim` durante a gravação: o pedido é descartado com `erro tempo_esgotado`;
-   - a mensagem terminal é enviada até 120 s depois de `audio_fim`;
+   - a `transcricao`, ou o `erro` terminal da fase de STT, é enviada até 120 s depois de `audio_fim`;
    - se o STT falhar ou exceder esse tempo, a resposta é `erro stt_falhou`.
-10. **Tempo limite no dispositivo:** sem mensagem terminal 130 s depois de `audio_fim`, o dispositivo descarta o pedido e mostra `Erro: repete`.
+10. **Tempo limite no dispositivo:** sem `transcricao` nem mensagem terminal 130 s depois de `audio_fim`, ou sem mensagem terminal 70 s depois de `transcricao`, o dispositivo envia `audio_cancelar`, descarta o pedido e mostra `Erro: repete`.
 11. **Ligação perdida (RF-ERR-03):** se a ligação fechar com um pedido ativo (qualquer código ou falha de keepalive):
-    - a ponte descarta o áudio e termina o STT em curso (mata o processo);
+    - a ponte descarta o áudio e termina o STT em curso (mata o processo) e, se o pedido já estiver no opencode, pede-lhe que pare; a conversa do dispositivo mantém-se;
     - o dispositivo para de enviar, descarta o pedido e mostra `Repete o pedido`;
     - se o botão continuar carregado, só volta a gravar depois de largado e carregado de novo.
 12. **Falha de envio no dispositivo:** se o envio de um bloco falhar ou a fila local de áudio (2 s) encher, o dispositivo:
@@ -282,13 +293,58 @@ Dispositivo                                      Ponte
 | A gravar (incluindo os primeiros 0,5 s) | `A ouvir` com os segundos decorridos |
 | Largado antes de 0,5 s | Volta ao ecrã anterior, sem mensagem |
 | `estado a_transcrever` | `A transcrever` |
-| `transcricao` | `PT: <texto>` ou `EN: <texto>`, com acentos transliterados (á→a, ç→c…) e quebra de linha |
+| `transcricao` | `PT: <texto>` ou `EN: <texto>`, com acentos transliterados (á→a, ç→c…) e quebra de linha; na versão 3, com `A pensar` por baixo (§9.4) |
 | `nao_percebi` | `Nao percebi` |
 | `ocupado` | `Ocupado` |
 | `audio_curto` | `Curto demais` |
 | `audio_longo`, `audio_invalido`, `tempo_esgotado`, `stt_falhou`, tempo limite local | `Erro: repete` |
 | Ligação perdida ou falha de envio durante o pedido | `Repete o pedido` |
 
-## 9. Fora desta versão
+## 9. Conversa e resposta (RF-CON-01 a RF-CON-03, RF-DIS-08, RF-DIS-11, RF-PON-06, RF-ERR-04, RF-ERR-08)
 
-Sessões, resposta do opencode e confirmações (Fases 4 a 6) e o áudio da resposta (Fase 5) acrescentarão tipos novos a este documento.
+### 9.1 Conversa
+
+- A ponte guarda uma conversa (uma sessão do opencode) por `dispositivo` do `ola`, e não por ligação. A conversa sobrevive a religações e ao fecho 4005. Fica só em memória: reiniciar a ponte começa conversas novas.
+- A conversa expira `[sessao].tempo_limite` segundos (por omissão 300) depois da mensagem terminal do último pedido que chegou ao opencode. Um pedido em curso nunca a faz expirar. O pedido seguinte a uma expiração começa uma conversa nova, sem aviso ao dispositivo. O tempo de expiração é configuração da ponte, não do protocolo.
+- `conversa_reiniciar` sem pedido ativo na ligação: a ponte termina a conversa e responde `conversa_reiniciada`. Com pedido ativo: responde `erro ocupado` com o `id`, e a conversa mantém-se.
+- Terminar uma conversa (por expiração ou reinício) só a esquece na ponte. A sessão não é apagada no opencode, que guarda o histórico no seu próprio disco.
+
+### 9.2 Sequência
+
+```
+Dispositivo                                      Ponte
+  | {"tipo":"audio_fim","pedido":N} ------------->  |
+  | <--------- {"tipo":"estado",...,"a_transcrever"} |
+  | <--------- {"tipo":"transcricao","pedido":N,...} |  ecrã: PT: ... / A pensar
+  |                                                 |  conversa do dispositivo (nova se expirou)
+  |                                                 |  opencode, até 60 s
+  | <--------- {"tipo":"resposta","pedido":N,...}    |  (ou erro opencode_*)
+
+  | {"tipo":"conversa_reiniciar","id":5} -------->  |
+  | <------- {"tipo":"conversa_reiniciada","id":5}   |
+```
+
+### 9.3 Regras
+
+1. **Tempo limite (RF-ERR-04):** a mensagem terminal chega até 60 s depois de `transcricao`. A ponte usa `[opencode].tempo_limite` com um máximo de 60 s. Se o tempo se esgotar, a ponte pede ao opencode que pare e responde `erro opencode_tempo_esgotado`.
+2. **Falha do opencode:** se o opencode estiver desligado, recusar a autenticação ou devolver uma resposta sem texto, a ponte responde `erro opencode_falhou`. O campo `mensagem` é genérico e nunca leva a palavra-passe.
+3. **Texto:** a ponte envia o `texto` em UTF-8, sem escapes `\uXXXX` para os caracteres não ASCII. Troca os caracteres de controlo (exceto `\n`) por espaço e junta espaços repetidos. Se o texto passar de 2000 bytes, corta-o num limite de carácter e acaba-o em `...` (os 3 bytes contam para o limite). Assim o frame fica sempre abaixo de 4096 bytes.
+4. **Ocupado (RF-ERR-08):** há um só pedido ativo por ligação (§8.3, regra 3), agora até à `resposta`. Com um pedido ativo, o dispositivo não envia `audio_inicio` nem `conversa_reiniciar`: mostra `Ocupado` durante 2 s e não grava. A ponte mantém a defesa `erro ocupado`. A interrupção de RF-DIS-10 fica para a Fase 5.
+5. **`audio_cancelar` depois de `transcricao`:** a ponte pede ao opencode que pare e não responde.
+
+### 9.4 Ecrã (só ASCII)
+
+| Situação | Texto |
+| --- | --- |
+| `transcricao` | `PT: <texto>` ou `EN: <texto>` e, por baixo, `A pensar` |
+| `resposta` | Texto transliterado, com quebra de linha por palavra. Se não couber, aparece o indicador `p/n` num canto. Fica no ecrã até ao pedido seguinte ou a um reinício |
+| Toque curto no secundário, com resposta no ecrã | Página seguinte; depois da última, volta à primeira. Sem resposta no ecrã, não faz nada |
+| Pressão longa (2 s) no secundário, sem pedido ativo e com a ponte ligada | Envia `conversa_reiniciar`; ao receber `conversa_reiniciada`, mostra `Conversa nova` |
+| Principal ou pressão longa no secundário com pedido ativo | `Ocupado` durante 2 s, sem enviar nada |
+| Sem `conversa_reiniciada` em 5 s | `Erro: repete` |
+| `opencode_tempo_esgotado` | `Nao consegui responder` |
+| `opencode_falhou` | `Erro: opencode` |
+
+## 10. Fora desta versão
+
+O áudio da resposta e os estados completos (Fase 5) e as confirmações (Fase 6) acrescentarão tipos novos a este documento.

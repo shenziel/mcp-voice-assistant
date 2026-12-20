@@ -33,9 +33,8 @@ void tratarGesto(logica::Gesto gesto) {
         return;
     }
     log_i("Entrada: %s", nomeGesto(gesto));
-    if (gesto != logica::Gesto::PrincipalCarregado && gesto != logica::Gesto::PrincipalLargado) {
-        return;
-    }
+    // Todos os gestos vão para a ponte: o principal grava, o secundário muda de
+    // página ou reinicia a conversa (PROTOCOLO.md secção 9.4, RF-DIS-11).
     // Um "largado" perdido deixava a gravação a correr até aos 30 s: espera um
     // pouco por espaço (a tarefa da ponte esvazia a fila a cada 10 ms).
     const auto aviso = AvisoPonte::deGesto(gesto);

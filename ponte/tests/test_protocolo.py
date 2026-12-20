@@ -1,4 +1,4 @@
-"""Protocolo v2 sem rede (RF-PON-01, RF-CFG-04; docs/PROTOCOLO.md §4, §5, §7, §8)."""
+"""Protocolo v3 sem rede (RF-PON-01, RF-CFG-04; docs/PROTOCOLO.md §4, §5, §7, §8, §9)."""
 
 from __future__ import annotations
 
@@ -13,12 +13,12 @@ TOKEN = "a" * 64
 
 
 def _ola(**extra: object) -> dict[str, object]:
-    return {"tipo": "ola", "versao": 2, "token": TOKEN, "dispositivo": "m5s3-a1b2c3", **extra}
+    return {"tipo": "ola", "versao": 3, "token": TOKEN, "dispositivo": "m5s3-a1b2c3", **extra}
 
 
 def test_constantes_do_contrato() -> None:
-    assert p.VERSAO_PROTOCOLO == 2
-    assert p.VERSOES_SUPORTADAS == {2}
+    assert p.VERSAO_PROTOCOLO == 3
+    assert p.VERSOES_SUPORTADAS == {3}
     assert p.MAX_FRAME_TEXTO == 4096
     assert (p.PORTA_POR_OMISSAO, p.CAMINHO_POR_OMISSAO) == (8765, "/ws")
     assert [int(f) for f in Fecho] == [1000, 1001, 1009, 4001, 4002, 4003, 4004, 4005, 4006]
@@ -27,12 +27,13 @@ def test_constantes_do_contrato() -> None:
         "nao_autenticado", "token_invalido", "versao_incompativel",
         "ocupado", "nao_percebi", "audio_curto", "audio_longo", "audio_invalido",
         "pedido_invalido", "tempo_esgotado", "stt_falhou",
+        "opencode_falhou", "opencode_tempo_esgotado",
     }
 
 
 def test_ola_valido() -> None:
     ola = p.validar_ola(_ola(firmware="0.2.0", extra="ignorado"), TOKEN)
-    assert (ola.versao, ola.dispositivo, ola.firmware) == (2, "m5s3-a1b2c3", "0.2.0")
+    assert (ola.versao, ola.dispositivo, ola.firmware) == (3, "m5s3-a1b2c3", "0.2.0")
     assert TOKEN not in repr(ola)
 
 
@@ -45,16 +46,17 @@ def test_ola_valido() -> None:
         (_ola(token=123), Codigo.TOKEN_INVALIDO, Fecho.TOKEN_INVALIDO),
         (_ola(token="é" * 64), Codigo.TOKEN_INVALIDO, Fecho.TOKEN_INVALIDO),
         (_ola(versao=1), Codigo.VERSAO_INCOMPATIVEL, Fecho.VERSAO_INCOMPATIVEL),
-        (_ola(versao=3), Codigo.VERSAO_INCOMPATIVEL, Fecho.VERSAO_INCOMPATIVEL),
-        (_ola(versao="2"), Codigo.CAMPO_INVALIDO, Fecho.OLA_INVALIDO),
-        (_ola(versao=2.0), Codigo.CAMPO_INVALIDO, Fecho.OLA_INVALIDO),
+        (_ola(versao=2), Codigo.VERSAO_INCOMPATIVEL, Fecho.VERSAO_INCOMPATIVEL),
+        (_ola(versao=4), Codigo.VERSAO_INCOMPATIVEL, Fecho.VERSAO_INCOMPATIVEL),
+        (_ola(versao="3"), Codigo.CAMPO_INVALIDO, Fecho.OLA_INVALIDO),
+        (_ola(versao=3.0), Codigo.CAMPO_INVALIDO, Fecho.OLA_INVALIDO),
         (_ola(versao=True), Codigo.CAMPO_INVALIDO, Fecho.OLA_INVALIDO),
         (_ola(dispositivo="M5S3"), Codigo.CAMPO_INVALIDO, Fecho.OLA_INVALIDO),
         (_ola(dispositivo="a" * 33), Codigo.CAMPO_INVALIDO, Fecho.OLA_INVALIDO),
         (_ola(dispositivo="m5s3\n"), Codigo.CAMPO_INVALIDO, Fecho.OLA_INVALIDO),
         (_ola(firmware=3), Codigo.CAMPO_INVALIDO, Fecho.OLA_INVALIDO),
         ({"tipo": "ping"}, Codigo.NAO_AUTENTICADO, Fecho.OLA_INVALIDO),
-        ({"versao": 2}, Codigo.NAO_AUTENTICADO, Fecho.OLA_INVALIDO),
+        ({"versao": 3}, Codigo.NAO_AUTENTICADO, Fecho.OLA_INVALIDO),
     ],
 )
 def test_ola_invalido(msg: dict[str, object], codigo: Codigo, fecho: Fecho) -> None:
@@ -123,7 +125,7 @@ def test_eco_limites_em_bytes() -> None:
         ('{"tipo":"ping","id":2147483648}', "campo_invalido", None),
         ('{"tipo":"ping","id":"1"}', "campo_invalido", None),
         ('{"tipo":"eco","id":4}', "campo_invalido", 4),
-        ('{"tipo":"ola","versao":2}', "campo_invalido", None),
+        ('{"tipo":"ola","versao":3}', "campo_invalido", None),
     ],
 )
 def test_erros_mantem_ligacao(frame: str, codigo: str, id_: int | None) -> None:
@@ -137,7 +139,7 @@ def test_id_maximo_aceite() -> None:
 
 
 def test_bem_vindo() -> None:
-    assert json.loads(p.msg_bem_vindo()) == {"tipo": "bem_vindo", "versao": 2, "ponte": p.VERSAO_PONTE}
+    assert json.loads(p.msg_bem_vindo()) == {"tipo": "bem_vindo", "versao": 3, "ponte": p.VERSAO_PONTE}
 
 
 def test_token_valido_tempo_constante() -> None:
@@ -156,7 +158,7 @@ def test_token_com_surrogate_isolado_e_invalido_sem_excecao() -> None:
 
 def test_ola_com_token_surrogate_da_token_invalido_4001() -> None:
     with pytest.raises(ErroOla) as e:
-        p.ola_de_frame('{"tipo":"ola","versao":2,"token":"\\ud800","dispositivo":"m5s3-a1b2c3"}', TOKEN)
+        p.ola_de_frame('{"tipo":"ola","versao":3,"token":"\\ud800","dispositivo":"m5s3-a1b2c3"}', TOKEN)
     assert (e.value.codigo, e.value.fecho) == (Codigo.TOKEN_INVALIDO, Fecho.TOKEN_INVALIDO)
 
 
@@ -230,3 +232,100 @@ def test_mensagens_de_pedido() -> None:
         "tipo": "erro", "codigo": "ocupado", "mensagem": "x", "pedido": 13, "id": 4}
     # "Que horas são?" sem escapes: ensure_ascii=False
     assert "são" in p.msg_transcricao(1, "são", "pt")
+
+
+# ------------------------------------------------------------- versão 3 ---
+# §5 e §9: conversa_reiniciar, resposta, conversa_reiniciada, códigos novos
+# (RF-DIS-08, RF-DIS-11, RF-CON-03, RF-ERR-04, RF-ERR-08).
+
+
+def test_versao_2_recusada_com_4002() -> None:
+    with pytest.raises(ErroOla) as e:
+        p.ola_de_frame(json.dumps(_ola(versao=2)), TOKEN)
+    assert (e.value.codigo, e.value.fecho) == (Codigo.VERSAO_INCOMPATIVEL, Fecho.VERSAO_INCOMPATIVEL)
+    assert int(e.value.fecho) == 4002
+
+
+def test_conversa_reiniciar_com_e_sem_id() -> None:
+    assert p.ler_mensagem('{"tipo":"conversa_reiniciar","id":5}') == p.ConversaReiniciar(id=5)
+    assert p.ler_mensagem('{"tipo":"conversa_reiniciar"}') == p.ConversaReiniciar()
+    with pytest.raises(ErroMensagem) as e:
+        p.ler_mensagem('{"tipo":"conversa_reiniciar","id":-1}')
+    assert e.value.codigo is Codigo.CAMPO_INVALIDO
+
+
+def test_conversa_reiniciada_e_ocupado_com_id() -> None:
+    assert json.loads(p.msg_conversa_reiniciada(5)) == {"tipo": "conversa_reiniciada", "id": 5}
+    assert json.loads(p.msg_conversa_reiniciada()) == {"tipo": "conversa_reiniciada"}
+    assert json.loads(p.msg_erro(Codigo.OCUPADO, id_=5)) == {"tipo": "erro", "codigo": "ocupado", "id": 5}
+
+
+def test_msg_resposta() -> None:
+    assert json.loads(p.msg_resposta(12, "São 10 e meia.")) == {
+        "tipo": "resposta", "pedido": 12, "texto": "São 10 e meia."}
+    assert "São" in p.msg_resposta(12, "São")  # sem escapes \uXXXX (§9.3.3)
+    with pytest.raises(ValueError):
+        p.msg_resposta(1, " \t\r\n ")
+
+
+@pytest.mark.parametrize(
+    ("texto", "esperado"),
+    [
+        ("Olá\tmundo", "Olá mundo"),
+        ("linha 1\nlinha 2", "linha 1\nlinha 2"),
+        ("a\r\nb", "a \nb"),
+        ("a   b    c", "a b c"),
+        ("a\x00\x07\x1b[0mb", "a [0mb"),
+        ("a\x7f\x85b", "a b"),  # DEL e C1 também são controlo
+        ("  \n texto \n ", "texto"),
+        ("ol\ud800á", "ol?á"),  # surrogate isolado
+        ("", ""),
+    ],
+)
+def test_normalizar_resposta(texto: str, esperado: str) -> None:
+    assert p.normalizar_resposta(texto) == esperado
+
+
+def test_resposta_curta_nao_e_cortada() -> None:
+    texto = "é" * 1000  # 2000 bytes exatos
+    assert p.preparar_resposta(texto) == texto
+
+
+@pytest.mark.parametrize("carater", ["a", "é", "€", "😀"])  # 1, 2, 3 e 4 bytes
+@pytest.mark.parametrize("n_extra", [1, 2, 3, 500])
+def test_corte_utf8_multibyte(carater: str, n_extra: int) -> None:
+    texto = carater * ((2000 // len(carater.encode())) + n_extra)
+    r = p.preparar_resposta(texto)
+    dados = r.encode("utf-8")  # sem UnicodeError: corte num limite de carácter
+    assert len(dados) <= 2000
+    assert r.endswith("...")
+    assert set(r[:-3]) == {carater}
+    # o maior prefixo possível: mais um carácter já não caberia
+    assert len(dados) + len(carater.encode()) > 2000
+
+
+def test_corte_num_limite_exato_conta_as_reticencias() -> None:
+    texto = "a" * 2001
+    r = p.preparar_resposta(texto)
+    assert r == "a" * 1997 + "..." and len(r.encode()) == 2000
+
+
+def test_corte_tira_espacos_antes_das_reticencias() -> None:
+    texto = "a" * 1996 + " " + "b" * 100
+    assert p.preparar_resposta(texto) == "a" * 1996 + "..."
+
+
+@pytest.mark.parametrize("carater", ['"', "\\", '\n"', "a\x01", "é", "😀", "\u2028"])
+def test_frame_da_resposta_abaixo_de_4096(carater: str) -> None:
+    """Pior caso dos escapes JSON: aspas, barras e \\n contam a dobrar (§9.3.3)."""
+    frame = p.msg_resposta(p.PEDIDO_MAX, carater * 5000)
+    assert len(frame.encode("utf-8")) < p.MAX_FRAME_TEXTO
+    texto = json.loads(frame)["texto"]
+    assert 0 < len(texto.encode()) <= 2000
+
+
+def test_frame_misto_com_aspas_e_quebras() -> None:
+    texto = ('Ele disse "olá"\n' * 400) + "\\fim"
+    frame = p.msg_resposta(2**31 - 1, texto)
+    assert len(frame.encode("utf-8")) < 4096
+    assert json.loads(frame)["texto"].endswith("...")

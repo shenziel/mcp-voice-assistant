@@ -46,11 +46,32 @@ pt = "vozes/pt_PT-tugão-medium.onnx"
 en = "vozes/en_GB-alba-medium.onnx"
 
 [opencode]
-url = "http://localhost:4096"
-# Segundos até desistir da resposta (RF-ERR-04).
+# opencode serve 2.6.4 no mesmo PC, só em loopback (docs/DECISOES.md 2026-12-19).
+# OPENCODE_URL (ambiente ou .env) substitui este valor.
+url = "http://127.0.0.1:4096"
+# Segundos até desistir da resposta (RF-ERR-04). Máximo 60 (PROTOCOLO §9.3):
+# acima disso a ponte usa 60, pede ao opencode que pare e responde
+# "erro opencode_tempo_esgotado".
 tempo_limite = 60
-# Agente do opencode a usar (opcional; vazio = agente por omissão).
-agente = ""
+# Agente do opencode (RF-CON-04, RF-CON-05). Sem valor ou "" = "voz", o agente
+# sem ferramentas definido em mcp/opencode. A palavra-passe NÃO vai aqui: fica
+# em OPENCODE_SERVER_PASSWORD no ponte/.env (RF-CFG-06, RF-CFG-08).
+agente = "voz"
+
+[sessao]
+# Conversa por dispositivo (PROTOCOLO §9.1; RF-CON-01 a RF-CON-03): expira
+# estes segundos depois da resposta ao último pedido. Expirar ou reiniciar só
+# a esquece na ponte; a sessão fica no histórico do opencode.
+tempo_limite = 300
+
+[registo]
+# Log de pedidos (RF-PON-11): JSON Lines, um ficheiro por dia
+# (pedidos-AAAA-MM-DD.jsonl), com hora, dispositivo, língua, transcrição, texto
+# da resposta, resultado e durações. Nunca áudio, token nem palavra-passe.
+# ATENÇÃO: guarda o que foi dito em casa e o que o assistente respondeu.
+# Pasta 0700 e ficheiros 0600; apaga os ficheiros com mais de `dias` dias.
+pasta = "registos"
+dias = 14
 
 [falso]
 # Usado pelos motores "falso" (testes e demonstração sem whisper.cpp/Piper).
@@ -58,7 +79,7 @@ texto = "Que horas são?"
 lingua = "pt"
 
 [servidor]
-# Servidor WebSocket (docs/PROTOCOLO.md v2, RF-PON-01). Usa o motor de STT de [motores].
+# Servidor WebSocket (docs/PROTOCOLO.md v3, RF-PON-01). Usa o motor de STT de [motores].
 # Interface de escuta: "" = todas (IPv4 e IPv6); ou um IP concreto.
 escuta = ""
 porta = 8765
@@ -67,8 +88,12 @@ caminho = "/ws"
 # Ajusta à sub-rede de casa. Sem esta chave, a omissão são todas as redes
 # privadas mais localhost.
 redes_permitidas = ["192.168.1.0/24", "127.0.0.0/8", "::1/128"]
-# Acima disto, HTTP 503 antes do upgrade.
+# Limites verificados antes do upgrade; acima de qualquer deles, HTTP 503
+# (PROTOCOLO §2; RF-CFG-04, RF-ERR-02). max_ligacoes conta só as ligações
+# autenticadas; max_pendentes_por_ip conta as ainda sem "bem_vindo" vindas do
+# mesmo IP (um cliente sem token não consegue bloquear a placa).
 max_ligacoes = 4
+max_pendentes_por_ip = 2
 # Segundos para chegar o "ola" (4004) e sem mensagens até fechar (4006).
 tempo_ola = 5
 tempo_inativo = 45

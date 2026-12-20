@@ -6,8 +6,9 @@
 #   descarregados de novo.
 # - Falha (código 1) se um checksum não bater; o ficheiro errado não fica no
 #   destino (descarrega para um .parcial e só renomeia depois de verificar).
-# - Cria também ponte/trabalho/ (pasta partilhada com o contentor), para não
-#   ser o Docker a criá-la com dono root.
+# - Cria também ponte/trabalho/ (pasta partilhada com o contentor) e
+#   ponte/registos/ (log de pedidos, RF-PON-11, com 0700), para não ser o
+#   Docker a criá-las com dono root.
 #
 # Fontes (Hugging Face, em commits fixos; SHA-256 = oid LFS publicado pelo
 # Hugging Face para os .onnx/.bin; para os .onnx.json, que não são LFS,
@@ -44,6 +45,8 @@ HF_VOZES="https://huggingface.co/rhasspy/piper-voices/resolve/${VOZES_REV}"
 # destino (relativo a ponte/) | URL | SHA-256
 FICHEIROS=(
   "modelos/ggml-small.bin|${HF_WHISPER}/ggml-small.bin|1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b"
+  # base (148 MB): alternativa mais rápida ao small, para comparar (P4, docs/DECISOES.md 2026-12-19).
+  "modelos/ggml-base.bin|${HF_WHISPER}/ggml-base.bin|60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe"
   "vozes/pt_PT-tugão-medium.onnx|${HF_VOZES}/pt/pt_PT/tug%C3%A3o/medium/pt_PT-tug%C3%A3o-medium.onnx|f90d87efaa88ba0d24018f7e74a0ea3feeddeb407bf46332322a3824e9451219"
   "vozes/pt_PT-tugão-medium.onnx.json|${HF_VOZES}/pt/pt_PT/tug%C3%A3o/medium/pt_PT-tug%C3%A3o-medium.onnx.json|511b014b3baeeb7dabc0c96b35ebdc1a039e9436f6912ec94cd85e6a7a6a533e"
   "vozes/en_GB-alba-medium.onnx|${HF_VOZES}/en/en_GB/alba/medium/en_GB-alba-medium.onnx|1f9da809b6da1ef4190bb5dd6cce4f4af803274539e9cf9e0693085150bac3d7"
@@ -53,6 +56,9 @@ FICHEIROS=(
 sha256() { sha256sum "$1" | cut -d' ' -f1; }
 
 mkdir -p "${PONTE}/modelos" "${PONTE}/vozes" "${PONTE}/trabalho"
+# Log de pedidos: só o dono lê (guarda o que foi dito em casa).
+mkdir -p -m 0700 "${PONTE}/registos"
+chmod 0700 "${PONTE}/registos"
 
 falhas=0
 for linha in "${FICHEIROS[@]}"; do

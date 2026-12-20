@@ -14,7 +14,7 @@ constexpr uint32_t PERIODO_VERIFICACAO_MS = 10;  // ritmo de ws.loop()
 constexpr uint32_t LIMITE_MDNS_MS = 2000;
 constexpr char NOME_MDNS[] = "ponte";  // ponte.local
 constexpr char CAMINHO[] = "/ws";
-constexpr char VERSAO_FIRMWARE[] = "0.3.0";
+constexpr char VERSAO_FIRMWARE[] = "0.4.0";
 constexpr size_t TAMANHO_ENVIO = 384;  // o maior é o ola, com um token de 64
 constexpr uint32_t ESPERA_FILA_AUDIO_MS = 100;
 
@@ -61,15 +61,16 @@ void mostrar(const MensagemEcra& mensagem) {
     xQueueSend(filas.ecra, &mensagem, portMAX_DELAY);
 }
 
-// Manda o texto da área do pedido ao ecrã, se mudou (secção 8.4).
+// Manda o conteúdo da área do pedido ao ecrã, se mudou (secções 8.4 e 9.4).
 void mostrarPedido() {
     if (pedido.versaoEcra() == versao_ecra_pedido) {
         return;
     }
     versao_ecra_pedido = pedido.versaoEcra();
-    // textoEcra() aponta para um char[PEDIDO_TEXTO_ECRA], o tamanho de TextoPedido.
-    static_assert(sizeof(TextoPedido) == logica::PEDIDO_TEXTO_ECRA, "a caixa copia o texto inteiro");
-    xQueueOverwrite(filas.caixa_pedido, pedido.textoEcra());
+    // Estático: tem 2 KB, e só esta tarefa lhe toca. A fila copia-o.
+    static TextoPedido ecra;
+    pedido.copiarEcra(ecra);
+    xQueueOverwrite(filas.caixa_pedido, &ecra);
     mostrar(MensagemEcra::dePedido());
 }
 
@@ -149,9 +150,17 @@ void executarPedido(const logica::AcoesPedido& acoes) {
                       static_cast<unsigned long>(bytes_enviados));
                 enviar(json, logica::construirAudioCancelar(json, sizeof(json), a.pedido));
                 break;
+            case Tipo::EnviarReiniciar:
+                log_i("Conversa: conversa_reiniciar (id %ld)", static_cast<long>(a.id));
+                enviado = enviar(json, logica::construirConversaReiniciar(json, sizeof(json), a.id));
+                break;
         }
         if (!enviado) {
-            log_w("Pedido %ld: envio falhou, pedido descartado", static_cast<long>(a.pedido));
+            if (a.tipo == Tipo::EnviarReiniciar) {
+                log_w("Conversa: envio falhou, reinicio descartado");
+            } else {
+                log_w("Pedido %ld: envio falhou, pedido descartado", static_cast<long>(a.pedido));
+            }
             executarPedido(pedido.envioFalhou(millis()));
             return;
         }
@@ -287,7 +296,7 @@ void tratar(const logica::EventoPonte& evento) {
 }
 
 void tratarTexto(const char* json, size_t tamanho) {
-    // Estática: com a transcrição tem mais de 1 KB, e só esta tarefa a usa.
+    // Estática: com a resposta tem mais de 2 KB, e só esta tarefa a usa.
     static logica::MensagemPonte m;
     m = logica::interpretarMensagem(json, tamanho);
     bool do_pedido = false;
@@ -302,6 +311,8 @@ void tratarTexto(const char* json, size_t tamanho) {
             if (m.pedido != logica::SEM_PEDIDO) {
                 log_w("Pedido %ld: erro '%s'", static_cast<long>(m.pedido), m.codigo);
                 do_pedido = true;
+            } else if (m.id != logica::SEM_ID) {
+                log_w("Ponte: erro '%s' (id %ld)", m.codigo, static_cast<long>(m.id));
             } else {
                 log_w("Ponte: erro '%s'", m.codigo);
             }
@@ -316,9 +327,18 @@ void tratarTexto(const char* json, size_t tamanho) {
             break;
         case logica::TipoMensagem::Transcricao:
             // O texto não vai para o registo, só o tamanho e a língua.
-            log_i("Pedido %ld: transcricao (%s, %u bytes)", static_cast<long>(m.pedido),
+            log_i("Pedido %ld: transcricao (%s, %u bytes), a pensar", static_cast<long>(m.pedido),
                   m.lingua == logica::Lingua::En ? "en" : "pt", static_cast<unsigned>(strlen(m.texto)));
             do_pedido = true;
+            break;
+        case logica::TipoMensagem::Resposta:
+            // Como na transcrição, o texto não vai para o registo.
+            log_i("Pedido %ld: resposta (%u bytes)", static_cast<long>(m.pedido),
+                  static_cast<unsigned>(strlen(m.texto)));
+            do_pedido = true;
+            break;
+        case logica::TipoMensagem::ConversaReiniciada:
+            log_i("Conversa: conversa_reiniciada (id %ld)", static_cast<long>(m.id));
             break;
         case logica::TipoMensagem::Pong:
             break;
@@ -331,13 +351,24 @@ void tratarTexto(const char* json, size_t tamanho) {
     }
 
     tratar(logica::EventoPonte::mensagemRecebida(m.tipo));
+    if (!maquina.ligada()) {
+        return;
+    }
     // Mensagens de um pedido que já terminou (p. ex. pedido_invalido de um
     // audio_fim atrasado) não mudam nada: a máquina ignora-as.
-    if (do_pedido && maquina.ligada()) {
+    if (do_pedido) {
         const bool estava_ativo = pedido.pedidoAtivo() && m.pedido == pedido.pedido();
         executarPedido(pedido.mensagem(m, millis()));
         if (!estava_ativo) {
             log_i("Pedido %ld: mensagem ignorada (nao e o pedido em curso)", static_cast<long>(m.pedido));
+        }
+    } else if (m.tipo == logica::TipoMensagem::ConversaReiniciada ||
+               (m.tipo == logica::TipoMensagem::Erro && m.id != logica::SEM_ID)) {
+        // Resposta ao reinício da conversa (secção 9.1); outro `id` ignora-se.
+        const bool esperado = pedido.reinicioPendente();
+        executarPedido(pedido.mensagem(m, millis()));
+        if (!esperado || pedido.reinicioPendente()) {
+            log_i("Conversa: resposta ignorada (id %ld nao e o do reinicio)", static_cast<long>(m.id));
         }
     }
 }
@@ -388,13 +419,25 @@ void tratarAviso(const AvisoPonte& aviso) {
             if (aviso.gesto == logica::Gesto::PrincipalCarregado) {
                 const logica::AcoesPedido acoes = pedido.carregar(maquina.ligada(), millis());
                 if (acoes.n == 0) {
-                    // Regra 13 (sem ponte) ou regra 3 (pedido anterior por terminar).
+                    // Regra 13 (sem ponte) ou regra 3 e 9.3.4 (pedido ou reinício por terminar).
                     log_i("Pedido: botao ignorado (%s)",
-                          maquina.ligada() ? "pedido anterior por terminar" : "ponte nao ligada");
+                          maquina.ligada() ? "pedido ou reinicio por terminar" : "ponte nao ligada");
                 }
                 executarPedido(acoes);
             } else if (aviso.gesto == logica::Gesto::PrincipalLargado) {
                 executarPedido(pedido.largar(millis()));
+            } else if (aviso.gesto == logica::Gesto::SecundarioCurto) {
+                // Página seguinte da resposta; sem resposta no ecrã não faz nada (9.4).
+                if (pedido.secundarioCurto(millis())) {
+                    log_i("Resposta: pagina %u/%u", pedido.pagina() + 1u, static_cast<unsigned>(pedido.paginas()));
+                }
+            } else if (aviso.gesto == logica::Gesto::SecundarioLongo) {
+                const logica::AcoesPedido acoes = pedido.secundarioLongo(maquina.ligada(), millis());
+                if (acoes.n == 0) {
+                    log_i("Conversa: reinicio ignorado (%s)",
+                          maquina.ligada() ? "ocupado" : "ponte nao ligada");
+                }
+                executarPedido(acoes);
             }
             break;
         case AvisoPonte::Tipo::FilaAudioCheia:
@@ -420,6 +463,7 @@ void tarefaPonte(void*) {
     log_i("Ponte: dispositivo %s", dispositivo);
 
     maquina.configurar(tem_token, config.host);
+    pedido.configurarPaginas(RESPOSTA_COLUNAS, RESPOSTA_LINHAS);
     ws.onEvent(aoEventoWs);
     ws.setReconnectInterval(logica::PONTE_RELIGACAO_BIBLIOTECA_MS);
 
@@ -438,12 +482,22 @@ void tarefaPonte(void*) {
         tratarBlocos();
         executar(maquina.avancar(millis()));
         acompanhar();
-        if (pedido.aEsperar()) {
+        {
+            // Tempos limite (130 s, 70 s, 5 s do reinício) e fim do "Ocupado".
+            const bool esperava = pedido.aEsperar();
+            const bool pensava = pedido.aPensar();
+            const bool reiniciava = pedido.reinicioPendente();
             const int32_t numero = pedido.pedido();
             executarPedido(pedido.avancar(millis()));
-            if (pedido.livre()) {
-                log_w("Pedido %ld: sem resposta em %lu s, descartado", static_cast<long>(numero),
-                      static_cast<unsigned long>(logica::PEDIDO_LIMITE_TERMINAL_MS / 1000));
+            if (esperava && pedido.livre()) {
+                log_w("Pedido %ld: sem %s em %lu s, cancelado", static_cast<long>(numero),
+                      pensava ? "resposta" : "transcricao",
+                      static_cast<unsigned long>(
+                          (pensava ? logica::PEDIDO_LIMITE_RESPOSTA_MS : logica::PEDIDO_LIMITE_TERMINAL_MS) / 1000));
+            }
+            if (reiniciava && !pedido.reinicioPendente()) {
+                log_w("Conversa: sem conversa_reiniciada em %lu s",
+                      static_cast<unsigned long>(logica::PEDIDO_LIMITE_REINICIO_MS / 1000));
             }
         }
         mostrarPedido();

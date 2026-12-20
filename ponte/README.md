@@ -10,7 +10,7 @@ A CLI da Fase 0 só usa a biblioteca padrão do Python 3.12. O servidor da Fase 
 
 - **whisper.cpp**: compila o projeto (`cmake -B build && cmake --build build -j`), põe `build/bin/whisper-cli` no `PATH` e descarrega um modelo multilíngue (por exemplo `ggml-small.bin`) para `ponte/modelos/`.
 - **Piper**: instala o binário `piper` (versão C++ ou `pip install piper-tts` num venv) e descarrega as vozes `.onnx` + `.onnx.json` para `ponte/vozes/` (por exemplo `pt_PT-tugão-medium` e `en_GB-alba-medium`).
-- **opencode**: `opencode serve --port 4096`, com a palavra-passe definida em `OPENCODE_SERVER_PASSWORD` (sem ela, o opencode gera uma palavra-passe aleatória a cada arranque).
+- **opencode**: `opencode serve --port 4096`, com a palavra-passe definida em `OPENCODE_SERVER_PASSWORD` (sem ela, o opencode gera uma palavra-passe aleatória a cada arranque). Versão testada: 2.6.4, que lê a palavra-passe de `OPENCODE_PASSWORD` e, se faltar, de `OPENCODE_SERVER_PASSWORD`. A ponte lê `OPENCODE_SERVER_PASSWORD` (e `OPENCODE_PASSWORD` só se faltar); define só `OPENCODE_SERVER_PASSWORD` dos dois lados para não haver dúvidas. A ponte usa o agente `[opencode].agente` (por omissão `voz`, sem ferramentas; ver `mcp/opencode`).
 
 `modelos/`, `vozes/` e os `*.wav` estão no `ponte/.gitignore`.
 
@@ -23,7 +23,7 @@ cp ponte/.env.example ponte/.env               # OPENCODE_SERVER_PASSWORD e PONT
 
 `ponte.toml` e `.env` são ignorados pelo git. Para trocar de motor, basta mudar `[motores].stt` / `[motores].tts` (`whispercpp`, `piper` ou `falso`). `OPENCODE_URL` substitui o `[opencode].url`.
 
-API do opencode usada (confirmada no OpenAPI do opencode v2.3.0, autenticação Basic com o utilizador `opencode`): `POST /api/session`, `POST /api/session/{id}/prompt`, `POST /api/experimental/session/{id}/wait`, `GET /api/session/{id}/message` e `POST /api/session/{id}/interrupt` (quando se esgota o tempo).
+API do opencode usada (versão testada: opencode 2.6.4, validada a 2026-12-19; autenticação Basic com o utilizador `opencode`): `POST /api/session` (com `agent`), `POST /api/session/{id}/prompt`, `POST /api/experimental/session/{id}/wait`, `GET /api/session/{id}/message` e `POST /api/session/{id}/interrupt` (quando se esgota o tempo). Cada pergunta vai ao agente como `[lingua: pt] <transcrição>` ou `[lingua: en] <transcrição>` (`conversas.formatar_pergunta`).
 
 ## 3. Testes
 
@@ -35,6 +35,8 @@ python3 -m pytest -q -rs
 ```
 
 Os testes usam motores falsos e um servidor opencode falso. Os do servidor WebSocket (`test_servidor.py` e, para os pedidos de áudio, `test_servidor_audio.py`) ligam-se só a `127.0.0.1`, numa porta livre, com tempos reduzidos; os do mDNS (`test_anuncio.py`) não usam a rede. Os testes marcados `integracao` são saltados, com a razão indicada, quando faltam `whisper-cli`, `piper`, `ffmpeg`, os modelos ou vozes, ou o servidor em `OPENCODE_URL`. Para correr só esses: `python3 -m pytest -m integracao -rs`.
+
+**Testes reais do opencode.** Só correm com `PONTE_TESTES_REAIS=1` explícito (por exemplo `PONTE_TESTES_REAIS=1 python3 -m pytest -m integracao -rs`), porque o `.env.example` aponta o `OPENCODE_URL` para o `opencode-voz` real (`127.0.0.1:4096`): cada teste cria sessões que ficam no histórico do opencode (a ponte nunca as apaga) e gasta pedidos ao fornecedor do modelo. Sem a variável, são saltados. Fora dos testes `integracao`, uma proteção no `conftest.py` faz falhar qualquer teste que tente chegar à porta 4096.
 
 ## 4. CLI
 
@@ -68,10 +70,10 @@ A partir da raiz do repositório:
 ```bash
 cp ponte/.env.example ponte/.env               # OPENCODE_SERVER_PASSWORD e OPENCODE_URL=http://<ip-do-servidor>:4096
 cp ponte/ponte.toml.example ponte/ponte.toml   # os caminhos modelos/... e vozes/... servem tal como estão
-ponte/scripts/descarregar_modelos.sh           # ~0,6 GB; verifica SHA-256; cria ponte/trabalho/
+ponte/scripts/descarregar_modelos.sh           # ~0,6 GB; verifica SHA-256; cria ponte/trabalho/ e ponte/registos/ (0700)
 ```
 
-O script é idempotente (não volta a descarregar o que já tem o checksum certo) e falha se algum SHA-256 não bater. O `compose.yaml` recusa arrancar se faltar `ponte.toml`, `modelos/`, `vozes/` ou `trabalho/` (em vez de o Docker criar pastas vazias com dono root). O `.env` é opcional para o compose, mas sem ele a ponte não tem palavra-passe nem o endereço do opencode.
+O script é idempotente (não volta a descarregar o que já tem o checksum certo) e falha se algum SHA-256 não bater. O `compose.yaml` recusa arrancar se faltar `ponte.toml`, `modelos/`, `vozes/`, `trabalho/` ou `registos/` (em vez de o Docker criar pastas vazias com dono root). O `.env` é opcional para o compose, mas sem ele a ponte não tem palavra-passe nem o endereço do opencode.
 
 ### 5.2. Build
 
@@ -80,6 +82,10 @@ docker compose -f ponte/compose.yaml build
 ```
 
 O utilizador do contentor tem UID/GID 1000 por omissão. Se o teu for outro (`id -u`), usa `PONTE_UID=$(id -u) PONTE_GID=$(id -g) docker compose -f ponte/compose.yaml build`, para os ficheiros em `ponte/trabalho/` ficarem com o teu dono.
+
+**Extensões da CPU do whisper.cpp.** O build arg `WHISPER_CPU` escolhe como o `whisper-cli` é compilado: `avx2` (omissão; AVX, AVX2, FMA, F16C e BMI2, para qualquer x86-64 com AVX2, ou seja Intel Haswell/2013, AMD Excavator/2015 ou mais recentes), `generico` (só SSE, para CPUs sem AVX2, cerca de 6 vezes mais lento) ou `nativo` (`-march=native` da máquina do build). Exemplo: `WHISPER_CPU=generico docker compose -f ponte/compose.yaml build`. Confirma a CPU com `grep -o -w -E 'avx2|fma|f16c' /proc/cpuinfo | sort -u`. Numa CPU sem AVX2, a imagem `avx2` faz o `whisper-cli` morrer com SIGILL, e a ponte responde `stt_falhou`. A variante fica na etiqueta `ponte.whisper_cpu` da imagem (`docker inspect`).
+
+**Log de pedidos (RF-PON-11).** O serviço `ponte` escreve em `ponte/registos/` (montada rw; o resto do contentor é só de leitura) um ficheiro JSON Lines por dia, `pedidos-AAAA-MM-DD.jsonl`, com hora, dispositivo, pedido, língua, transcrição, texto da resposta, resultado (`resposta`, o código do erro, `cancelado` ou `ligacao_perdida`) e durações em ms (gravação, STT, opencode, total). Nunca guarda áudio, token nem palavra-passe. **Atenção à privacidade:** fica lá o que foi dito em casa e o que o assistente respondeu; por isso a pasta é 0700, os ficheiros 0600 e os que têm mais de 14 dias são apagados (`[registo].dias`). Consultar: `jq . ponte/registos/pedidos-$(date +%F).jsonl`. As sessões do opencode nunca são apagadas pela ponte e ficam no histórico do próprio opencode (`~/.local/share/opencode`).
 
 ### 5.3. CLI
 

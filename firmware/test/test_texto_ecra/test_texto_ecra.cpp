@@ -164,6 +164,101 @@ void test_casos_limite_da_quebra() {
     TEST_ASSERT_EQUAL_size_t(0, q.linhas);
 }
 
+// Paginação da resposta (secção 9.4, RF-DIS-08).
+using logica::PaginaTexto;
+
+void test_paginar_uma_pagina() {
+    LinhaTexto l[3];
+    const char* t = "Sao 10 e meia.";
+    PaginaTexto p = logica::paginar(t, 10, 3, 0, l);
+    TEST_ASSERT_EQUAL_size_t(1, p.paginas);
+    TEST_ASSERT_EQUAL_size_t(0, p.pagina);
+    TEST_ASSERT_EQUAL_size_t(2, p.linhas);
+    TEST_ASSERT_EQUAL_STRING("Sao 10 e", linha(t, l[0]).c_str());
+    TEST_ASSERT_EQUAL_STRING("meia.", linha(t, l[1]).c_str());
+    // Circular: qualquer página dá a única que há.
+    p = logica::paginar(t, 10, 3, 7, l);
+    TEST_ASSERT_EQUAL_size_t(0, p.pagina);
+    TEST_ASSERT_EQUAL_size_t(2, p.linhas);
+}
+
+void test_paginar_cinco_paginas_circulares() {
+    // 10 palavras de 4 letras em linhas de 4 colunas: 10 linhas, 2 por página.
+    const char* t = "aaaa bbbb cccc dddd eeee ffff gggg hhhh iiii jjjj";
+    LinhaTexto l[2];
+    PaginaTexto p = logica::paginar(t, 4, 2, 0, nullptr);  // só contar
+    TEST_ASSERT_EQUAL_size_t(5, p.paginas);
+    TEST_ASSERT_EQUAL_size_t(0, p.linhas);
+    p = logica::paginar(t, 4, 2, 2, l);
+    TEST_ASSERT_EQUAL_size_t(2, p.pagina);
+    TEST_ASSERT_EQUAL_size_t(2, p.linhas);
+    TEST_ASSERT_EQUAL_STRING("eeee", linha(t, l[0]).c_str());
+    TEST_ASSERT_EQUAL_STRING("ffff", linha(t, l[1]).c_str());
+    p = logica::paginar(t, 4, 2, 4, l);
+    TEST_ASSERT_EQUAL_STRING("iiii", linha(t, l[0]).c_str());
+    TEST_ASSERT_EQUAL_STRING("jjjj", linha(t, l[1]).c_str());
+    p = logica::paginar(t, 4, 2, 5, l);  // depois da última volta à primeira
+    TEST_ASSERT_EQUAL_size_t(0, p.pagina);
+    TEST_ASSERT_EQUAL_STRING("aaaa", linha(t, l[0]).c_str());
+}
+
+void test_paginar_ultima_pagina_incompleta() {
+    const char* t = "um dois tres";
+    LinhaTexto l[2];
+    PaginaTexto p = logica::paginar(t, 4, 2, 1, l);
+    TEST_ASSERT_EQUAL_size_t(2, p.paginas);
+    TEST_ASSERT_EQUAL_size_t(1, p.linhas);
+    TEST_ASSERT_EQUAL_STRING("tres", linha(t, l[0]).c_str());
+}
+
+void test_paginar_palavra_maior_do_que_a_linha() {
+    const char* t = "ab abcdefghij c";
+    LinhaTexto l[5];
+    PaginaTexto p = logica::paginar(t, 4, 5, 0, l);
+    TEST_ASSERT_EQUAL_size_t(1, p.paginas);
+    TEST_ASSERT_EQUAL_size_t(4, p.linhas);
+    TEST_ASSERT_EQUAL_STRING("ab", linha(t, l[0]).c_str());
+    TEST_ASSERT_EQUAL_STRING("abcd", linha(t, l[1]).c_str());
+    TEST_ASSERT_EQUAL_STRING("efgh", linha(t, l[2]).c_str());
+    TEST_ASSERT_EQUAL_STRING("ij c", linha(t, l[3]).c_str());
+}
+
+void test_paginar_texto_transliterado_com_acentos() {
+    // A resposta chega em UTF-8: primeiro translitera, depois pagina por caracteres
+    // ASCII (cada letra acentuada passa a ocupar uma coluna, não dois bytes).
+    const std::string utf8 = "Ol\xc3\xa1, est\xc3\xa1 tudo bem? S\xc3\xa3o 10\xe2\x80\xa6";
+    char t[64];
+    logica::transliterar(utf8.data(), utf8.size(), t, sizeof(t));
+    TEST_ASSERT_EQUAL_STRING("Ola, esta tudo bem? Sao 10...", t);
+    LinhaTexto l[2];
+    PaginaTexto p = logica::paginar(t, 10, 2, 0, l);
+    TEST_ASSERT_EQUAL_size_t(2, p.paginas);
+    TEST_ASSERT_EQUAL_STRING("Ola, esta", linha(t, l[0]).c_str());
+    TEST_ASSERT_EQUAL_STRING("tudo bem?", linha(t, l[1]).c_str());
+    p = logica::paginar(t, 10, 2, 1, l);
+    TEST_ASSERT_EQUAL_size_t(1, p.linhas);
+    TEST_ASSERT_EQUAL_STRING("Sao 10...", linha(t, l[0]).c_str());
+}
+
+void test_paginar_casos_limite() {
+    LinhaTexto l[2];
+    PaginaTexto p = logica::paginar("", 10, 2, 0, l);
+    TEST_ASSERT_EQUAL_size_t(1, p.paginas);
+    TEST_ASSERT_EQUAL_size_t(0, p.linhas);
+    p = logica::paginar("   ", 10, 2, 3, l);
+    TEST_ASSERT_EQUAL_size_t(1, p.paginas);
+    TEST_ASSERT_EQUAL_size_t(0, p.pagina);
+    p = logica::paginar("abc", 0, 2, 0, l);  // sem configurar
+    TEST_ASSERT_EQUAL_size_t(1, p.paginas);
+    p = logica::paginar(nullptr, 10, 2, 0, l);
+    TEST_ASSERT_EQUAL_size_t(1, p.paginas);
+    TEST_ASSERT_EQUAL_size_t(0, p.linhas);
+    // A maior resposta (2000 bytes) com as dimensões da placa (29 colunas x 7 linhas).
+    const std::string longo(2000, 'x');
+    p = logica::paginar(longo.c_str(), 29, 7, 0, nullptr);
+    TEST_ASSERT_EQUAL_size_t(10, p.paginas);  // 69 linhas de até 29 -> 10 páginas de 7
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_exemplo_do_criterio);
@@ -176,5 +271,11 @@ int main() {
     RUN_TEST(test_largura_proporcional);
     RUN_TEST(test_corta_com_reticencias_quando_faltam_linhas);
     RUN_TEST(test_casos_limite_da_quebra);
+    RUN_TEST(test_paginar_uma_pagina);
+    RUN_TEST(test_paginar_cinco_paginas_circulares);
+    RUN_TEST(test_paginar_ultima_pagina_incompleta);
+    RUN_TEST(test_paginar_palavra_maior_do_que_a_linha);
+    RUN_TEST(test_paginar_texto_transliterado_com_acentos);
+    RUN_TEST(test_paginar_casos_limite);
     return UNITY_END();
 }

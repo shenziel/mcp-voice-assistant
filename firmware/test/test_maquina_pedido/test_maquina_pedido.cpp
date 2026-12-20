@@ -47,6 +47,27 @@ static MensagemPonte msgErro(int32_t pedido, const char* codigo) {
     return m;
 }
 
+static MensagemPonte msgResposta(int32_t pedido, const char* texto) {
+    MensagemPonte m;
+    m.tipo = TipoMensagem::Resposta;
+    m.pedido = pedido;
+    snprintf(m.texto, sizeof(m.texto), "%s", texto);
+    return m;
+}
+
+static MensagemPonte msgReiniciada(int32_t id) {
+    MensagemPonte m;
+    m.tipo = TipoMensagem::ConversaReiniciada;
+    m.id = id;
+    return m;
+}
+
+static MensagemPonte msgErroId(int32_t id, const char* codigo) {
+    MensagemPonte m = msgErro(logica::SEM_PEDIDO, codigo);
+    m.id = id;
+    return m;
+}
+
 // Carrega com a ponte ligada e confirma o IniciarCaptura. Devolve a captura.
 static uint32_t carregar(MaquinaPedido& m, uint32_t t = 0) {
     const AcoesPedido a = m.carregar(true, t);
@@ -98,16 +119,23 @@ void test_largar_antes_de_0_5_s_nao_envia_nada() {
     semAcoes(m.bloco(c, BLOCO, 470));
 }
 
-void test_toque_curto_volta_a_transcricao_anterior() {
+void test_toque_curto_volta_a_resposta_anterior() {
     MaquinaPedido m;
+    m.configurarPaginas(4, 1);
     const int32_t p = pedidoAteEsperar(m, 0);
     m.mensagem(msgTranscricao(p, "ola", logica::Lingua::Pt), 10);
-    TEST_ASSERT_EQUAL_STRING("PT: ola", m.textoEcra());
+    m.mensagem(msgResposta(p, "ola tudo bem"), 15);
+    TEST_ASSERT_TRUE(m.secundarioCurto(16));  // vai para a página 2 de 3
     const uint32_t c = carregar(m, 20);
     TEST_ASSERT_EQUAL_STRING("A ouvir 0s", m.textoEcra());
+    TEST_ASSERT_FALSE(m.respostaNoEcra());
     m.largar(30);
     m.capturaTerminada(c, 40);
-    TEST_ASSERT_EQUAL_STRING("PT: ola", m.textoEcra());
+    // Volta a resposta, na mesma página.
+    TEST_ASSERT_EQUAL_STRING("ola tudo bem", m.textoEcra());
+    TEST_ASSERT_TRUE(m.respostaNoEcra());
+    TEST_ASSERT_EQUAL_UINT16(1, m.pagina());
+    TEST_ASSERT_EQUAL_UINT16(3, m.paginas());
 }
 
 // Critério 2.
@@ -251,12 +279,17 @@ void test_130_s_sem_mensagem_terminal() {
     TEST_ASSERT_EQUAL_STRING("A transcrever", m.textoEcra());
     semAcoes(m.avancar(1000 + logica::PEDIDO_LIMITE_TERMINAL_MS - 1));
     TEST_ASSERT_TRUE(m.aEsperar());
-    semAcoes(m.avancar(1000 + logica::PEDIDO_LIMITE_TERMINAL_MS));  // sem audio_cancelar
+    // Regra 10 (v3): envia audio_cancelar.
+    const AcoesPedido a = m.avancar(1000 + logica::PEDIDO_LIMITE_TERMINAL_MS);
+    TEST_ASSERT_EQUAL_size_t(1, a.n);
+    confirmar(Acao::EnviarCancelar, a.itens[0]);
+    TEST_ASSERT_EQUAL_INT32(p, a.itens[0].pedido);
     TEST_ASSERT_EQUAL_STRING("Erro: repete", m.textoEcra());
     TEST_ASSERT_TRUE(m.livre());
     // A transcrição atrasada do pedido antigo é ignorada.
     semAcoes(m.mensagem(msgTranscricao(p, "tarde", logica::Lingua::Pt), 200000));
     semAcoes(m.mensagem(msgErro(p, "stt_falhou"), 200000));
+    semAcoes(m.mensagem(msgResposta(p, "tarde"), 200000));
     TEST_ASSERT_EQUAL_STRING("Erro: repete", m.textoEcra());
 }
 
@@ -277,10 +310,13 @@ void test_mensagens_de_outro_pedido_ignoradas() {
     TEST_ASSERT_TRUE(m.aEsperar());
     m.mensagem(msgTranscricao(p, "What time is it?", logica::Lingua::En), 20);
     TEST_ASSERT_EQUAL_STRING("EN: What time is it?", m.textoEcra());
+    semAcoes(m.mensagem(msgResposta(p + 1, "outro"), 25));
+    TEST_ASSERT_TRUE(m.aPensar());
+    m.mensagem(msgResposta(p, "It is ten."), 25);
     TEST_ASSERT_TRUE(m.livre());
     // Depois de terminar, um erro atrasado do mesmo pedido também é ignorado.
     semAcoes(m.mensagem(msgErro(p, "pedido_invalido"), 30));
-    TEST_ASSERT_EQUAL_STRING("EN: What time is it?", m.textoEcra());
+    TEST_ASSERT_EQUAL_STRING("It is ten.", m.textoEcra());
 }
 
 void test_no_pre_buffer_mensagens_do_pedido_anterior_ignoradas() {
@@ -308,13 +344,22 @@ void test_erros_terminais_e_textos() {
         {"audio_curto", "Curto demais"}, {"audio_longo", "Erro: repete"},
         {"audio_invalido", "Erro: repete"}, {"tempo_esgotado", "Erro: repete"},
         {"stt_falhou", "Erro: repete"},  {"codigo_novo", "Erro: repete"},
+        {"opencode_tempo_esgotado", "Nao consegui responder"},
+        {"opencode_falhou", "Erro: opencode"},
     };
     for (const auto& caso : casos) {
-        MaquinaPedido m;
-        const int32_t p = pedidoAteEsperar(m, 0);
-        semAcoes(m.mensagem(msgErro(p, caso[0]), 10));
-        TEST_ASSERT_EQUAL_STRING(caso[1], m.textoEcra());
-        TEST_ASSERT_TRUE(m.livre());
+        // Antes e depois da transcricao: ambos são mensagens terminais.
+        for (int depois_da_transcricao = 0; depois_da_transcricao < 2; ++depois_da_transcricao) {
+            MaquinaPedido m;
+            const int32_t p = pedidoAteEsperar(m, 0);
+            if (depois_da_transcricao) {
+                m.mensagem(msgTranscricao(p, "ola", logica::Lingua::Pt), 5);
+            }
+            semAcoes(m.mensagem(msgErro(p, caso[0]), 10));
+            TEST_ASSERT_EQUAL_STRING(caso[1], m.textoEcra());
+            TEST_ASSERT_FALSE(m.aPensarNoEcra());
+            TEST_ASSERT_TRUE(m.livre());
+        }
     }
 }
 
@@ -404,9 +449,10 @@ void test_sem_ponte_ou_com_pedido_em_curso_nao_grava() {
     TEST_ASSERT_TRUE(m.livre());
     TEST_ASSERT_EQUAL_STRING("", m.textoEcra());
     semAcoes(m.largar(10));
-    // Um pedido de cada vez (regra 3).
+    // Um pedido de cada vez (regra 3): "Ocupado", sem gravar nem enviar.
     pedidoAteEsperar(m, 20);
     semAcoes(m.carregar(true, 30));
+    TEST_ASSERT_EQUAL_STRING("Ocupado", m.textoEcra());
     semAcoes(m.largar(40));
     TEST_ASSERT_TRUE(m.aEsperar());
 }
@@ -433,10 +479,272 @@ void test_blocos_pequenos_demais_para_o_pre_buffer() {
     TEST_ASSERT_EQUAL_STRING("Repete o pedido", m.textoEcra());
 }
 
+// ---- Versão 3 (secção 9; RF-DIS-08, RF-DIS-11, RF-ERR-04, RF-ERR-08) ----
+
+// Pedido até à transcrição (às `t`), já à espera da resposta.
+static int32_t pedidoAtePensar(MaquinaPedido& m, uint32_t t) {
+    const int32_t p = pedidoAteEsperar(m, t);
+    semAcoes(m.mensagem(msgTranscricao(p, "Que horas s\xc3\xa3o?", logica::Lingua::Pt), t));
+    TEST_ASSERT_TRUE(m.aPensar());
+    return p;
+}
+
+void test_transcricao_nao_e_terminal_e_mostra_a_pensar() {
+    MaquinaPedido m;
+    const int32_t p = pedidoAtePensar(m, 0);
+    TEST_ASSERT_EQUAL_STRING("PT: Que horas sao?", m.textoEcra());
+    TEST_ASSERT_TRUE(m.aPensarNoEcra());
+    TEST_ASSERT_TRUE(m.pedidoAtivo());
+    TEST_ASSERT_FALSE(m.livre());
+    // Uma transcrição repetida ou um estado atrasado não mudam nada.
+    const uint32_t v = m.versaoEcra();
+    semAcoes(m.mensagem(msgTranscricao(p, "outra", logica::Lingua::En), 10));
+    semAcoes(m.mensagem(msgEstado(p), 10));
+    TEST_ASSERT_EQUAL_UINT32(v, m.versaoEcra());
+    // A resposta termina o pedido.
+    semAcoes(m.mensagem(msgResposta(p, "S\xc3\xa3o 10 e meia."), 20));
+    TEST_ASSERT_TRUE(m.livre());
+    TEST_ASSERT_TRUE(m.respostaNoEcra());
+    TEST_ASSERT_FALSE(m.aPensarNoEcra());
+    TEST_ASSERT_EQUAL_STRING("Sao 10 e meia.", m.textoEcra());
+}
+
+void test_70_s_sem_resposta_depois_da_transcricao() {
+    MaquinaPedido m;
+    const int32_t p = pedidoAteEsperar(m, 1000);
+    // Os 70 s contam a partir da transcricao, não do audio_fim.
+    semAcoes(m.mensagem(msgTranscricao(p, "ola", logica::Lingua::Pt), 100000));
+    semAcoes(m.avancar(1000 + logica::PEDIDO_LIMITE_TERMINAL_MS));  // os 130 s já não contam
+    semAcoes(m.avancar(100000 + logica::PEDIDO_LIMITE_RESPOSTA_MS - 1));
+    TEST_ASSERT_TRUE(m.aPensar());
+    const AcoesPedido a = m.avancar(100000 + logica::PEDIDO_LIMITE_RESPOSTA_MS);
+    TEST_ASSERT_EQUAL_size_t(1, a.n);
+    confirmar(Acao::EnviarCancelar, a.itens[0]);
+    TEST_ASSERT_EQUAL_INT32(p, a.itens[0].pedido);
+    TEST_ASSERT_EQUAL_STRING("Erro: repete", m.textoEcra());
+    TEST_ASSERT_TRUE(m.livre());
+    // A resposta atrasada é ignorada.
+    semAcoes(m.mensagem(msgResposta(p, "tarde"), 180000));
+    TEST_ASSERT_EQUAL_STRING("Erro: repete", m.textoEcra());
+}
+
+void test_70_s_com_volta_do_relogio() {
+    MaquinaPedido m;
+    const int32_t p = pedidoAteEsperar(m, 0xFFFFFF00u);
+    m.mensagem(msgTranscricao(p, "ola", logica::Lingua::Pt), 0xFFFFFF00u);
+    semAcoes(m.avancar(1000));
+    TEST_ASSERT_EQUAL_size_t(1, m.avancar(0xFFFFFF00u + logica::PEDIDO_LIMITE_RESPOSTA_MS).n);
+    TEST_ASSERT_EQUAL_STRING("Erro: repete", m.textoEcra());
+}
+
+void test_envio_falhado_ou_ligacao_perdida_a_pensar() {
+    MaquinaPedido m;
+    const int32_t p = pedidoAtePensar(m, 0);
+    const AcoesPedido a = m.envioFalhou(10);
+    TEST_ASSERT_EQUAL_size_t(1, a.n);
+    confirmar(Acao::EnviarCancelar, a.itens[0]);
+    TEST_ASSERT_EQUAL_INT32(p, a.itens[0].pedido);
+    TEST_ASSERT_EQUAL_STRING("Repete o pedido", m.textoEcra());
+
+    MaquinaPedido e;
+    pedidoAtePensar(e, 0);
+    semAcoes(e.ligacaoPerdida(10));  // regra 11: sem envios
+    TEST_ASSERT_EQUAL_STRING("Repete o pedido", e.textoEcra());
+    TEST_ASSERT_TRUE(e.livre());
+}
+
+void test_resposta_paginada_e_toque_curto_circular() {
+    MaquinaPedido m;
+    m.configurarPaginas(4, 2);
+    const int32_t p = pedidoAtePensar(m, 0);
+    // "A pensar": o toque curto ainda não faz nada (não há resposta no ecrã).
+    TEST_ASSERT_FALSE(m.secundarioCurto(5));
+    m.mensagem(msgResposta(p, "aaaa bbbb cccc dddd eeee ffff gggg hhhh iiii jjjj"), 10);
+    TEST_ASSERT_EQUAL_UINT16(5, m.paginas());
+    TEST_ASSERT_EQUAL_UINT16(0, m.pagina());
+    for (uint16_t esperada : {1, 2, 3, 4, 0, 1}) {
+        const uint32_t v = m.versaoEcra();
+        TEST_ASSERT_TRUE(m.secundarioCurto(20));
+        TEST_ASSERT_EQUAL_UINT16(esperada, m.pagina());
+        TEST_ASSERT_NOT_EQUAL(v, m.versaoEcra());
+    }
+    // copiarEcra leva o texto, a página e o total para a tarefa do ecrã.
+    static logica::EcraPedido e;
+    m.copiarEcra(e);
+    TEST_ASSERT_TRUE(e.resposta);
+    TEST_ASSERT_EQUAL_UINT16(1, e.pagina);
+    TEST_ASSERT_EQUAL_UINT16(5, e.paginas);
+    TEST_ASSERT_EQUAL_STRING(m.textoEcra(), e.texto);
+}
+
+void test_resposta_de_uma_pagina_e_toque_sem_resposta() {
+    MaquinaPedido m;
+    m.configurarPaginas(29, 7);
+    TEST_ASSERT_FALSE(m.secundarioCurto(0));  // ecrã vazio
+    const int32_t p = pedidoAtePensar(m, 0);
+    m.mensagem(msgResposta(p, "Sim."), 10);
+    TEST_ASSERT_EQUAL_UINT16(1, m.paginas());
+    const uint32_t v = m.versaoEcra();
+    TEST_ASSERT_FALSE(m.secundarioCurto(20));
+    TEST_ASSERT_EQUAL_UINT32(v, m.versaoEcra());
+    // Depois de um erro (sem resposta no ecrã), o toque também não faz nada.
+    const int32_t q = pedidoAteEsperar(m, 30);
+    m.mensagem(msgErro(q, "nao_percebi"), 40);
+    TEST_ASSERT_FALSE(m.secundarioCurto(50));
+}
+
+void test_resposta_maxima_transliterada() {
+    MaquinaPedido m;
+    m.configurarPaginas(29, 7);
+    const int32_t p = pedidoAtePensar(m, 0);
+    static MensagemPonte r;
+    r = msgResposta(p, "");
+    std::string texto;
+    for (int i = 0; i < 1000; ++i) {
+        texto += "\xc3\xa1";  // 2000 bytes de "á"
+    }
+    snprintf(r.texto, sizeof(r.texto), "%s", texto.c_str());
+    m.mensagem(r, 10);
+    TEST_ASSERT_EQUAL_size_t(1000, strlen(m.textoEcra()));
+    TEST_ASSERT_EQUAL_CHAR('a', m.textoEcra()[999]);
+    TEST_ASSERT_EQUAL_UINT16(5, m.paginas());  // 1000 / 29 -> 35 linhas -> 5 páginas de 7
+}
+
+void test_com_pedido_ativo_nada_e_enviado() {
+    MaquinaPedido m;
+    pedidoAtePensar(m, 0);
+    // Principal e pressão longa: "Ocupado" 2 s, sem ações (RF-ERR-08).
+    semAcoes(m.carregar(true, 100));
+    TEST_ASSERT_EQUAL_STRING("Ocupado", m.textoEcra());
+    TEST_ASSERT_FALSE(m.aPensarNoEcra());
+    semAcoes(m.largar(150));
+    semAcoes(m.secundarioLongo(true, 1000));  // recomeça os 2 s
+    TEST_ASSERT_FALSE(m.reinicioPendente());
+    semAcoes(m.avancar(1000 + logica::PEDIDO_OCUPADO_MS - 1));
+    TEST_ASSERT_EQUAL_STRING("Ocupado", m.textoEcra());
+    const uint32_t v = m.versaoEcra();
+    semAcoes(m.avancar(1000 + logica::PEDIDO_OCUPADO_MS));
+    // Volta o ecrã do pedido.
+    TEST_ASSERT_NOT_EQUAL(v, m.versaoEcra());
+    TEST_ASSERT_EQUAL_STRING("PT: Que horas sao?", m.textoEcra());
+    TEST_ASSERT_TRUE(m.aPensarNoEcra());
+    TEST_ASSERT_TRUE(m.aPensar());
+
+    // Também a gravar e à espera da transcrição.
+    MaquinaPedido g;
+    const uint32_t c = carregar(g);
+    passarPreBuffer(g, c);
+    semAcoes(g.secundarioLongo(true, 10));
+    TEST_ASSERT_EQUAL_STRING("Ocupado", g.textoEcra());
+    TEST_ASSERT_TRUE(g.aGravar());
+}
+
+void test_reinicio_da_conversa() {
+    MaquinaPedido m;
+    // Sem ponte ligada: nada.
+    semAcoes(m.secundarioLongo(false, 0));
+    TEST_ASSERT_FALSE(m.reinicioPendente());
+    TEST_ASSERT_EQUAL_STRING("", m.textoEcra());
+
+    const AcoesPedido a = m.secundarioLongo(true, 10);
+    TEST_ASSERT_EQUAL_size_t(1, a.n);
+    confirmar(Acao::EnviarReiniciar, a.itens[0]);
+    const int32_t id = a.itens[0].id;
+    TEST_ASSERT_TRUE(id >= 0);
+    TEST_ASSERT_TRUE(m.reinicioPendente());
+    // Outro `id` (de um reinício antigo) ignora-se.
+    semAcoes(m.mensagem(msgReiniciada(id + 1), 20));
+    TEST_ASSERT_TRUE(m.reinicioPendente());
+    semAcoes(m.mensagem(msgReiniciada(id), 30));
+    TEST_ASSERT_FALSE(m.reinicioPendente());
+    TEST_ASSERT_EQUAL_STRING("Conversa nova", m.textoEcra());
+
+    // O seguinte leva outro `id`.
+    const AcoesPedido b = m.secundarioLongo(true, 40);
+    TEST_ASSERT_EQUAL_size_t(1, b.n);
+    TEST_ASSERT_NOT_EQUAL(id, b.itens[0].id);
+}
+
+void test_reinicio_tira_a_resposta_do_ecra() {
+    MaquinaPedido m;
+    m.configurarPaginas(4, 1);
+    const int32_t p = pedidoAtePensar(m, 0);
+    m.mensagem(msgResposta(p, "um dois"), 10);
+    TEST_ASSERT_TRUE(m.respostaNoEcra());
+    const AcoesPedido a = m.secundarioLongo(true, 20);
+    // Enquanto espera, a resposta fica (e o toque curto continua a mudar de página).
+    TEST_ASSERT_TRUE(m.respostaNoEcra());
+    TEST_ASSERT_TRUE(m.secundarioCurto(25));
+    m.mensagem(msgReiniciada(a.itens[0].id), 30);
+    TEST_ASSERT_FALSE(m.respostaNoEcra());
+    TEST_ASSERT_EQUAL_STRING("Conversa nova", m.textoEcra());
+    TEST_ASSERT_FALSE(m.secundarioCurto(40));
+}
+
+void test_reinicio_sem_resposta_em_5_s() {
+    MaquinaPedido m;
+    const int32_t id = m.secundarioLongo(true, 1000).itens[0].id;
+    semAcoes(m.avancar(1000 + logica::PEDIDO_LIMITE_REINICIO_MS - 1));
+    TEST_ASSERT_TRUE(m.reinicioPendente());
+    semAcoes(m.avancar(1000 + logica::PEDIDO_LIMITE_REINICIO_MS));
+    TEST_ASSERT_FALSE(m.reinicioPendente());
+    TEST_ASSERT_EQUAL_STRING("Erro: repete", m.textoEcra());
+    // A resposta atrasada já não muda o ecrã.
+    semAcoes(m.mensagem(msgReiniciada(id), 7000));
+    TEST_ASSERT_EQUAL_STRING("Erro: repete", m.textoEcra());
+}
+
+void test_reinicio_com_erro_falha_de_envio_ou_ligacao_perdida() {
+    // `ocupado` da ponte (com o `id`, sem `pedido`): "Ocupado" 2 s, depois volta.
+    MaquinaPedido o;
+    int32_t id = o.secundarioLongo(true, 0).itens[0].id;
+    semAcoes(o.mensagem(msgErroId(id + 1, "ocupado"), 5));  // outro id: ignorado
+    TEST_ASSERT_TRUE(o.reinicioPendente());
+    semAcoes(o.mensagem(msgErroId(id, "ocupado"), 10));
+    TEST_ASSERT_FALSE(o.reinicioPendente());
+    TEST_ASSERT_EQUAL_STRING("Ocupado", o.textoEcra());
+    o.avancar(10 + logica::PEDIDO_OCUPADO_MS);
+    TEST_ASSERT_EQUAL_STRING("", o.textoEcra());
+
+    MaquinaPedido e;
+    id = e.secundarioLongo(true, 0).itens[0].id;
+    semAcoes(e.mensagem(msgErroId(id, "campo_invalido"), 10));
+    TEST_ASSERT_EQUAL_STRING("Erro: repete", e.textoEcra());
+
+    MaquinaPedido f;
+    f.secundarioLongo(true, 0);
+    semAcoes(f.envioFalhou(5));
+    TEST_ASSERT_FALSE(f.reinicioPendente());
+    TEST_ASSERT_EQUAL_STRING("Erro: repete", f.textoEcra());
+
+    MaquinaPedido l;
+    l.secundarioLongo(true, 0);
+    semAcoes(l.ligacaoPerdida(5));
+    TEST_ASSERT_FALSE(l.reinicioPendente());
+    TEST_ASSERT_EQUAL_STRING("Erro: repete", l.textoEcra());
+}
+
+void test_com_reinicio_pendente_nao_grava_nem_reenvia() {
+    MaquinaPedido m;
+    const int32_t id = m.secundarioLongo(true, 0).itens[0].id;
+    semAcoes(m.carregar(true, 10));
+    TEST_ASSERT_TRUE(m.livre());
+    TEST_ASSERT_EQUAL_STRING("Ocupado", m.textoEcra());
+    semAcoes(m.secundarioLongo(true, 20));
+    // A resposta chega durante o "Ocupado": aparece quando ele acaba.
+    m.mensagem(msgReiniciada(id), 30);
+    TEST_ASSERT_EQUAL_STRING("Ocupado", m.textoEcra());
+    m.avancar(20 + logica::PEDIDO_OCUPADO_MS);
+    TEST_ASSERT_EQUAL_STRING("Conversa nova", m.textoEcra());
+    // Já pode gravar; o "Ocupado" de antes não fica por cima.
+    carregar(m, 3000);
+    TEST_ASSERT_EQUAL_STRING("A ouvir 0s", m.textoEcra());
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_largar_antes_de_0_5_s_nao_envia_nada);
-    RUN_TEST(test_toque_curto_volta_a_transcricao_anterior);
+    RUN_TEST(test_toque_curto_volta_a_resposta_anterior);
     RUN_TEST(test_inicio_e_pendentes_por_ordem_as_8000_amostras);
     RUN_TEST(test_segundos_no_ecra);
     RUN_TEST(test_maximo_de_30_s_envia_fim_e_ignora_ate_largar);
@@ -458,5 +766,18 @@ int main() {
     RUN_TEST(test_sem_ponte_ou_com_pedido_em_curso_nao_grava);
     RUN_TEST(test_blocos_de_outra_captura_ou_vazios_ignorados);
     RUN_TEST(test_blocos_pequenos_demais_para_o_pre_buffer);
+    RUN_TEST(test_transcricao_nao_e_terminal_e_mostra_a_pensar);
+    RUN_TEST(test_70_s_sem_resposta_depois_da_transcricao);
+    RUN_TEST(test_70_s_com_volta_do_relogio);
+    RUN_TEST(test_envio_falhado_ou_ligacao_perdida_a_pensar);
+    RUN_TEST(test_resposta_paginada_e_toque_curto_circular);
+    RUN_TEST(test_resposta_de_uma_pagina_e_toque_sem_resposta);
+    RUN_TEST(test_resposta_maxima_transliterada);
+    RUN_TEST(test_com_pedido_ativo_nada_e_enviado);
+    RUN_TEST(test_reinicio_da_conversa);
+    RUN_TEST(test_reinicio_tira_a_resposta_do_ecra);
+    RUN_TEST(test_reinicio_sem_resposta_em_5_s);
+    RUN_TEST(test_reinicio_com_erro_falha_de_envio_ou_ligacao_perdida);
+    RUN_TEST(test_com_reinicio_pendente_nao_grava_nem_reenvia);
     return UNITY_END();
 }

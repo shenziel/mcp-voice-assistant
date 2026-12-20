@@ -1,11 +1,16 @@
-"""Integração dispositivo <-> ponte, Fase 3: pedidos de áudio (docs/PROTOCOLO.md v2, §8).
+"""Integração dispositivo <-> ponte, Fase 3: pedidos de áudio (docs/PROTOCOLO.md v3, §8).
 
 O "dispositivo" é a ``MaquinaPedido`` real do firmware (com ``protocolo.cpp`` e
 ``texto_ecra.cpp``), compilada para o computador e conduzida em modo ``sessao``
 (conftest.py). As ações que ela pede são executadas como em ``tarefa_ponte.cpp``:
 ``ENVIAR`` vai como frame de texto, ``BLOCO i n`` envia as primeiras ``n`` amostras
 do bloco ``i`` (PCM sintético de 100 ms, 3200 bytes). A ponte é o servidor real em
-127.0.0.1, porta livre, com um motor de STT falso injetado que lê o WAV.
+127.0.0.1, porta livre, com um motor de STT falso injetado que lê o WAV e um
+opencode falso em memória (``conftest.OpencodeFalso``; nunca o real).
+
+Na versão 3 a ``transcricao`` deixou de ser terminal: o pedido fica em
+``pensar`` até à ``resposta`` (§8.3, regras 3 e 6). A Fase 4 propriamente dita
+está em ``test_integracao_fase4.py``.
 
 Requisitos: RF-DIS-01 a RF-DIS-05, RF-DIS-07, RF-PON-02 a RF-PON-05, RF-PON-10,
 RF-ERR-03.
@@ -28,7 +33,7 @@ from typing import Any
 import pytest
 from websockets.asyncio.client import ClientConnection, connect
 
-from conftest import RAIZ, Dispositivo, Sessao
+from conftest import RAIZ, Dispositivo, OpencodeFalso, Sessao
 from ponte import protocolo
 from ponte.config import Config, ConfigServidor
 from ponte.pedidos import normalizar_transcricao
@@ -77,6 +82,7 @@ class MotorTeste:
 @asynccontextmanager
 async def ponte(motor: MotorTeste, pasta: Path, **kw: Any) -> AsyncIterator[ServidorPonte]:
     pasta.mkdir(exist_ok=True)
+    kw.setdefault("opencode", OpencodeFalso())
     srv = ServidorPonte(Config(stt="falso", servidor=BASE), TOKEN, stt=motor, pasta_tmp=pasta, **kw)
     await srv.iniciar()
     try:
@@ -212,7 +218,10 @@ def test_pedido_normal_de_ponta_a_ponta(dispositivo: Dispositivo, tmp_path: Path
             assert placa.s.ecra == "A transcrever"
             r = await placa.receber()
             assert (r["tipo"], r["pedido"], r["lingua"], r["texto"]) == ("Transcricao", 1, "pt", "Que horas são?")
-            assert placa.s.ecra == "PT: Que horas sao?" and placa.s.fase == "livre"
+            # v3: não é terminal; "A pensar" por baixo até à resposta (§9.4).
+            assert placa.s.ecra == "PT: Que horas sao?" and placa.s.fase == "pensar" and placa.s.a_pensar
+            r = await placa.receber()
+            assert (r["tipo"], r["pedido"]) == ("Resposta", 1) and placa.s.fase == "livre"
             assert motor.pcm == [bytes(placa.enviados)] and len(placa.enviados) == 12 * 3200
             assert motor.formatos == [(16000, 1, 2)]
             await esperar(lambda: vazia(pasta))  # regra 14: WAV apagado
@@ -222,6 +231,7 @@ def test_pedido_normal_de_ponta_a_ponta(dispositivo: Dispositivo, tmp_path: Path
             await placa.largar()
             assert (await placa.receber())["tipo"] == "Estado"
             assert (await placa.receber())["pedido"] == 2
+            assert (await placa.receber())["tipo"] == "Resposta"
 
     correr(cenario)
     # Só os registos da ponte (o cliente de teste regista os frames em DEBUG).
@@ -292,6 +302,7 @@ def test_carregar_menos_de_meio_segundo_nao_envia_nada(dispositivo: Dispositivo,
             await placa.largar()
             await placa.receber()
             await placa.receber()
+            assert (await placa.receber())["tipo"] == "Resposta"  # v3: só agora fica livre
             anterior = placa.s.ecra
             n = len(placa.textos)
             await placa.gravar(4)
@@ -430,6 +441,7 @@ def test_audio_fim_atrasado_da_pedido_invalido_que_a_placa_ignora(dispositivo: D
             await placa.largar()
             await placa.receber()
             await placa.receber()
+            assert (await placa.receber())["tipo"] == "Resposta"
             ecra = placa.s.ecra
             await placa.ws.send(dispositivo.fim(1, "largado"))
             r = await placa.receber()
@@ -466,7 +478,8 @@ def test_transcricao_com_surrogate_isolado_tem_mensagem_terminal(dispositivo: Di
             await placa.receber()
             r = await placa.receber()
             assert (r["tipo"], r["texto"]) == ("Transcricao", "ola ?")  # surrogate -> "?"
-            assert placa.s.fase == "livre"
+            assert placa.s.fase == "pensar"
+            assert (await placa.receber())["tipo"] == "Resposta" and placa.s.fase == "livre"
 
     correr(cenario)
 
@@ -477,6 +490,8 @@ def test_textos_do_ecra_para_cada_codigo_de_pedido(dispositivo: Dispositivo) -> 
         Codigo.NAO_PERCEBI: "Nao percebi", Codigo.OCUPADO: "Ocupado", Codigo.AUDIO_CURTO: "Curto demais",
         Codigo.AUDIO_LONGO: "Erro: repete", Codigo.AUDIO_INVALIDO: "Erro: repete",
         Codigo.TEMPO_ESGOTADO: "Erro: repete", Codigo.STT_FALHOU: "Erro: repete",
+        # v3 (§9.4): também terminais antes da transcricao (a placa aceita-os em qualquer fase).
+        Codigo.OPENCODE_TEMPO_ESGOTADO: "Nao consegui responder", Codigo.OPENCODE_FALHOU: "Erro: opencode",
     }
     for codigo, texto in esperado.items():
         s = dispositivo.sessao()
@@ -494,6 +509,8 @@ def test_textos_do_ecra_para_cada_codigo_de_pedido(dispositivo: Dispositivo) -> 
 
 
 def test_tempo_limite_local_de_130_s(dispositivo: Dispositivo) -> None:
+    """Regra 10 de §8.3 (v3): sem transcricao 130 s depois de audio_fim, a placa
+    envia audio_cancelar, descarta o pedido e mostra "Erro: repete"."""
     s = dispositivo.sessao()
     try:
         s("carregar 1")
@@ -502,7 +519,8 @@ def test_tempo_limite_local_de_130_s(dispositivo: Dispositivo) -> None:
         s("largar")
         s("terminada 1")
         assert s("avancar 129999") == [] and s.fase == "esperar"
-        assert s("avancar 1") == [] and (s.ecra, s.fase) == ("Erro: repete", "livre")
+        assert s("avancar 1") == [("ENVIAR", dispositivo.cancelar(1))]
+        assert (s.ecra, s.fase) == ("Erro: repete", "livre")
     finally:
         s.fechar()
 
@@ -511,8 +529,8 @@ def test_tempo_limite_local_de_130_s(dispositivo: Dispositivo) -> None:
 
 def test_constantes_de_audio_iguais_nos_dois_lados(dispositivo: Dispositivo) -> None:
     c = dispositivo.constantes()
-    assert c["VERSAO_PROTOCOLO"] == protocolo.VERSAO_PROTOCOLO == 2
-    assert protocolo.VERSOES_SUPORTADAS == frozenset({2})
+    assert c["VERSAO_PROTOCOLO"] == protocolo.VERSAO_PROTOCOLO == 3
+    assert protocolo.VERSOES_SUPORTADAS == frozenset({3})
     assert c["AUDIO_TAXA"] == protocolo.AUDIO_TAXA == 16_000
     assert c["AUDIO_CANAIS"] == protocolo.AUDIO_CANAIS == 1
     assert c["AUDIO_BYTES_AMOSTRA"] == protocolo.AUDIO_BYTES_AMOSTRA == 2
@@ -567,6 +585,8 @@ def test_mensagens_de_pedido_da_ponte_sao_lidas_pela_placa(dispositivo: Disposit
     for codigo in Codigo:
         r = dispositivo.ler(protocolo.msg_erro(codigo, "m", 3, 9))
         assert (r["tipo"], r["codigo"], r["id"], r["pedido"]) == ("Erro", str(codigo), 3, 9)
+    r = dispositivo.ler(protocolo.msg_resposta(5, "São dez e meia."))
+    assert (r["tipo"], r["pedido"], r["texto"]) == ("Resposta", 5, "São dez e meia.")
 
 
 # ------------------------------------- captura de áudio (tarefa_audio.cpp) ---

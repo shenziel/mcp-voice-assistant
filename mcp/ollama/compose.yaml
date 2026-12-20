@@ -1,0 +1,54 @@
+# Ollama: modelo de linguagem local do agente voz (decisão de 2026-12-20, docs/DECISOES.md).
+# Requisitos: RF-CON-01, RF-CFG-06, RF-CFG-08.
+# Usar a partir da raiz do repositório:
+#   docker compose -f mcp/ollama/compose.yaml up -d
+#   docker compose -f mcp/ollama/compose.yaml exec ollama ollama pull qwen2.5:3b
+# Quem o usa é o opencode-voz (mcp/opencode/opencode.json, fornecedor "ollama"),
+# não a ponte. Ver mcp/ollama/README.md.
+
+services:
+  ollama:
+    # Versão fixa (tag + digest): só muda quando a alterarmos aqui e voltarmos a
+    # correr mcp/opencode/verificar_voz.py.
+    image: ollama/ollama:0.40.25@sha256:d77166071334b4e4f1047054cbf9492e444b2d34dcd4b4dea571ef3aeeed896d
+    container_name: ollama-voz
+    restart: unless-stopped
+    # Só no loopback do PC: o Ollama não tem autenticação, por isso nada na
+    # rede de casa lhe pode chegar (RF-CFG-06). O opencode corre no anfitrião
+    # e liga-se a http://127.0.0.1:11434.
+    ports:
+      - "127.0.0.1:11434:11434"
+    environment:
+      # Dentro do contentor tem de ouvir em todas as interfaces para o "ports"
+      # funcionar; a restrição ao loopback é feita acima.
+      OLLAMA_HOST: "0.0.0.0:11434"
+      # Modelo sempre carregado: evita ~35 s na primeira pergunta depois de uma
+      # pausa (12,6 s a carregar + ~23 s a ler o prompt), à custa de ~2,3 GB de RAM.
+      OLLAMA_KEEP_ALIVE: "-1"
+      # Um pedido de cada vez (a ponte já serializa por dispositivo) e um só modelo
+      # em memória: este PC tem 7,7 GB de RAM e o whisper também precisa dela.
+      OLLAMA_NUM_PARALLEL: "1"
+      OLLAMA_MAX_LOADED_MODELS: "1"
+      # Contexto da conversa (a sessão expira 5 min depois do último pedido).
+      OLLAMA_CONTEXT_LENGTH: "8192"
+    volumes:
+      - modelos:/root/.ollama
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    # Limite de memória: se o modelo crescer, o Docker para o Ollama em vez de
+    # o PC ficar sem memória para o whisper e o resto.
+    mem_limit: 4g
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+
+volumes:
+  modelos:
+    name: assistente-voz-ollama

@@ -31,7 +31,7 @@ O ESP32 só grava, envia, toca e mostra o estado. A ponte coordena tudo. O openc
 - Ferramentas MCP de ação só correm com confirmação por botão; leituras não pedem confirmação.
 - A placa encontra a ponte por mDNS (`ponte.local`) e, se falhar, usa o endereço guardado na NVS.
 - STT e TTS locais (whisper.cpp e Piper), atrás de uma interface substituível por configuração.
-- A ponte corre num contentor Docker (Compose), com whisper.cpp e Piper dentro da imagem e modelos/vozes num volume; o `opencode serve` corre nativo noutro computador Linux da rede, acedido por `OPENCODE_URL` (decisão de 2026-12-04, substitui "instalação nativa; Docker Compose mais tarde").
+- A ponte corre num contentor Docker (Compose), com whisper.cpp e Piper dentro da imagem e modelos/vozes num volume; o `opencode serve` corre nativo no mesmo computador, só em `127.0.0.1:4096` com palavra-passe, acedido por `OPENCODE_URL` (decisão de 2026-12-19, que substitui o "noutro computador" da decisão de 2026-12-04).
 - Uso só na rede de casa; acesso remoto (VPN ou nuvem) fica para uma versão posterior.
 - Seis agentes (tutor, arquiteto, firmware, ponte, mcp, revisor) e um workflow automático (`orquestrador` no opencode, `/tarefa` no Claude Code).
 
@@ -49,7 +49,7 @@ Requisitos detalhados em `docs/REQUISITOS.md`. Regras para os agentes em `AGENTS
 
 ## Próximo passo
 
-A Fase 0, a ponte em Docker e as Fases 1, 2 e 3 estão feitas e testadas na placa.
+A Fase 0, a ponte em Docker e as Fases 1, 2, 3 e 4 estão feitas e testadas na placa.
 
 **Fase 2** (RF-PON-01, RF-CFG-01, RF-CFG-02, RF-CFG-04, RF-CFG-05, RF-CFG-08, RF-ERR-02), testada a 2026-12-14 com a ponte em Docker: ligação com token e eco, `ponte.local` por mDNS, ligação mantida pelos pings, religação em 27 s depois de parar a ponte, recusa 4001 com token errado (nova tentativa 30 s depois, token fora do log) e religação depois de desligar o router (RF-ERR-01). Fica por testar a ligação pelo endereço da NVS sem mDNS (RF-CFG-02). Questão em aberto: o limite de 4 ligações da ponte conta ligações sem token (ver `docs/DECISOES.md`).
 
@@ -64,28 +64,25 @@ A Fase 0, a ponte em Docker e as Fases 1, 2 e 3 estão feitas e testadas na plac
 
 Limitação aceite: uma palavra solta ("olá") pode sair com a língua errada; as frases funcionam (ver `docs/DECISOES.md`, 2026-12-15). Questões em aberto que passam para a Fase 4: o STT demora 15–25 s por pedido, e o limite de 4 ligações da ponte conta ligações sem token.
 
-**Agora:** fazer o commit da Fase 3 (é o utilizador que o faz; o workflow nunca faz commit).
+**Fase 4: ligar ao opencode serve** (RF-PON-06, RF-PON-11, RF-CON-01, RF-CON-02, RF-CON-03, RF-CON-04, RF-CON-05, RF-DIS-08, RF-DIS-11, RF-CFG-06, RF-ERR-04, RF-ERR-08), com o protocolo **versão 3** (`docs/PROTOCOLO.md`, secção 9). Testada na placa a 2026-12-20, com whisper.cpp `base`, `opencode-voz` (opencode 2.6.4, agente `voz`) e `qwen2.5:3b` no Ollama local (ver `docs/DECISOES.md`, 2026-12-19 e 2026-12-20):
 
-**Depois: Fase 4, ligar ao opencode serve** (RF-PON-06, RF-PON-11, RF-CON-01, RF-CON-02, RF-CON-03, RF-CON-04, RF-CON-05, RF-DIS-08, RF-DIS-11, RF-CFG-06, RF-CFG-07, RF-ERR-04, RF-ERR-08). O utilizador decidiu que o log de pedidos da ponte (RF-PON-11) entra nesta fase. A resposta é só texto no ecrã; a voz fica para a Fase 5. A lentidão do STT é candidata a tratar nesta fase, porque soma ao tempo de resposta do opencode (modelo `base` ou opções de compilação do whisper.cpp; ver `docs/DECISOES.md`).
+- perguntas em pt e en com resposta no ecrã: 8–24 s do botão à resposta (whisper ~4,5 s, modelo 2–15 s) (RF-PON-06, RF-DIS-08, RF-CON-03);
+- resposta de 322 bytes paginada em `1/2`, com o toque curto no B a mudar de página (RF-DIS-08);
+- "Ocupado" ao carregar no A durante "A pensar" (RF-DIS-11);
+- contexto mantido entre perguntas, conversa nova depois de 7 min sem uso e com a pressão longa no B (RF-CON-01, RF-CON-02);
+- log de pedidos em `ponte/registos/` (pasta 0700, ficheiros 0600) com transcrição, resposta e tempos (RF-PON-11);
+- opencode parado: "Erro: opencode" (RF-ERR-04); ponte parada durante "A pensar": "Repete o pedido", depois "Ponte indisponivel", a ponte pede ao opencode que pare e a placa religa ~2 s depois de a ponte arrancar (RF-ERR-08);
+- o `verificar_voz.py` confirma que o agente `voz` recusa ações e não recebe ferramentas (RF-CON-04, RF-CON-05).
 
-Comando sugerido no Claude Code:
+Ficam por testar na placa, cobertos pelos testes automáticos: Wi-Fi desligado a meio, tempo esgotado do opencode ("Nao consegui responder") e mudança de IP com a ponte a correr. Também fica por testar a ligação pela NVS sem mDNS (RF-CFG-02).
 
-```
-/tarefa Fase 4: ligar a ponte ao opencode serve (RF-PON-06, RF-PON-11, RF-CON-01 a RF-CON-05, RF-DIS-08, RF-DIS-11, RF-CFG-06, RF-CFG-07, RF-ERR-04, RF-ERR-08). Primeiro o arquiteto propõe a versão 3 do protocolo (texto da resposta, reinício de conversa, "Ocupado", erro do opencode) e para para aprovação. Depois: sessão do opencode por dispositivo com expiração e reinício pela pressão longa do botão secundário; agente de voz dedicado sem shell nem edição de ficheiros; resposta curta na língua detetada; log de cada pedido (hora, língua, transcrição, duração de cada passo) num ficheiro; resposta no ecrã com scroll pelo botão secundário. Avaliar a lentidão do STT (whisper `base` ou compilação otimizada).
-```
+Limitações conhecidas: o `qwen2.5:3b` erra factos, inventa quando a transcrição vem errada e responde em português do Brasil; a primeira pergunta de uma conversa nova chegou aos 34 s quando a cache do prompt estava fria; o whisper `base` erra palavras menos comuns ("pormenor"). Medição a 2026-12-20: o `gemma3:4b` responde melhor (português europeu, factos certos), mas leva 35–50 s por pergunta nova neste PC; o `gemma3:1b` não respeita o prompt. O `gemma3:4b` fica descarregado no Ollama. **Decisão em aberto:** manter o `qwen2.5:3b`, passar ao `gemma3:4b` ou a um fornecedor na nuvem (só muda `model` em `mcp/opencode/opencode.json`).
 
-Ordem prevista das subtarefas:
+Pendente, sem decisão: do RF-CFG-07, a Fase 4 cobre tempos limite, sessão, log e modelo de STT; o ficheiro de notas fica por implementar.
 
-1. Agente `arquiteto`: protocolo v3 em `docs/PROTOCOLO.md` e decisões (tempo de expiração da sessão, tempo limite do opencode, formato e rotação do log, agente de voz do opencode), com aprovação do utilizador.
-2. Agente `ponte`: lógica pura (protocolo v3, sessões com expiração, log de pedidos) com testes.
-3. Agente `ponte`: cliente do `opencode serve` (`OPENCODE_URL`, palavra-passe pelo `.env`), tempo limite e "Ocupado"; testes com servidor opencode falso.
-4. Agente `ponte` (opcional): medir e reduzir o tempo do STT.
-   - Agente `ponte`: atualizar o anúncio mDNS de `ponte.local` quando o IP da interface muda (ou reanunciar periodicamente), sem reinício e sem encher o log com tracebacks do `zeroconf` (RF-CFG-02, RF-ERR-01; ver `docs/DECISOES.md`, 2026-12-16). O computador da ponte está agora em 192.168.1.103, ainda sem reserva DHCP no router.
-5. Agente `firmware`: lógica pura (protocolo v3, scroll do texto, reinício de conversa) com testes `native`.
-6. Agente `firmware`: ecrã da resposta, scroll e pressão longa no botão secundário.
-7. Agente `revisor`: revisão e teste de integração com o opencode falso.
+**Agora:** Fase 5, resposta em voz e estados no ecrã. Antes, convém decidir o modelo de linguagem, porque a qualidade da resposta passa a ser ouvida.
 
-Fica por configurar fora do repositório: a firewall no computador do opencode, que só deve aceitar a porta 4096 vinda do computador da ponte (RF-CFG-06).
+Fora do repositório: o serviço `opencode-voz` está instalado (`mcp/opencode/README.md`), e o contentor `ollama-voz` tem de estar a correr (`docker compose -f mcp/ollama/compose.yaml up -d`). O `ponte/ponte.toml` local usa o modelo `ggml-base.bin`. Fica por fazer, recomendado, a reserva DHCP no router. A firewall deixou de ser precisa (o opencode ouve só em loopback, decisão de 2026-12-19).
 
 ## Documentos no Claude
 

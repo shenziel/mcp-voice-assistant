@@ -1,6 +1,7 @@
-// Mensagens JSON do protocolo dispositivo <-> ponte, versão 2 (docs/PROTOCOLO.md,
-// secções 5 e 8; RF-PON-01, RF-DIS-02, RF-DIS-03, RF-DIS-07). C++ puro: só constrói
-// e interpreta texto, por isso testa-se no computador.
+// Mensagens JSON do protocolo dispositivo <-> ponte, versão 3 (docs/PROTOCOLO.md,
+// secções 5, 8 e 9; RF-PON-01, RF-DIS-02, RF-DIS-03, RF-DIS-07, RF-DIS-08, RF-DIS-11,
+// RF-ERR-04, RF-ERR-08). C++ puro: só constrói e interpreta texto, por isso testa-se
+// no computador.
 #pragma once
 
 #include <cstddef>
@@ -8,12 +9,15 @@
 
 namespace logica {
 
-constexpr int32_t VERSAO_PROTOCOLO = 2;
+constexpr int32_t VERSAO_PROTOCOLO = 3;
 constexpr int32_t SEM_ID = -1;  // `id` é opcional (0 a 2^31-1)
 constexpr int32_t SEM_PEDIDO = 0;  // `pedido` vai de 1 a 2^31-1 (secção 5)
 constexpr size_t ECO_MAX_BYTES = 256;
 constexpr size_t TRANSCRICAO_MAX_BYTES = 1024;
-constexpr size_t TEXTO_MAX_BYTES = TRANSCRICAO_MAX_BYTES;  // o maior texto recebido
+constexpr size_t RESPOSTA_MAX_BYTES = 2000;  // secção 9.3, regra 3
+constexpr size_t TEXTO_MAX_BYTES = RESPOSTA_MAX_BYTES;  // o maior texto recebido
+static_assert(TEXTO_MAX_BYTES >= TRANSCRICAO_MAX_BYTES && TEXTO_MAX_BYTES >= ECO_MAX_BYTES,
+              "o texto da mensagem tem de levar qualquer texto recebido");
 
 // Formato do áudio (secção 8.1, RF-DIS-03).
 constexpr char AUDIO_FORMATO[] = "pcm_s16le";
@@ -42,7 +46,9 @@ enum class TipoMensagem : uint8_t {
     Eco,
     Erro,
     Estado,       // estado "a_transcrever" de um pedido
-    Transcricao,
+    Transcricao,         // na versão 3 não é terminal (secção 8.3, regra 6)
+    Resposta,            // mensagem terminal do pedido (secção 9)
+    ConversaReiniciada,  // resposta a conversa_reiniciar (secção 9.1)
 };
 
 enum class Lingua : uint8_t { Nenhuma, Pt, En };
@@ -55,9 +61,9 @@ struct MensagemPonte {
     TipoMensagem tipo = TipoMensagem::Invalida;
     int32_t id = SEM_ID;
     int32_t versao = 0;                     // bem_vindo
-    int32_t pedido = SEM_PEDIDO;            // estado, transcricao e erro (opcional)
+    int32_t pedido = SEM_PEDIDO;            // estado, transcricao, resposta e erro (opcional)
     Lingua lingua = Lingua::Nenhuma;        // transcricao
-    char texto[TEXTO_MAX_BYTES + 1] = {};   // eco e transcricao (UTF-8, como veio)
+    char texto[TEXTO_MAX_BYTES + 1] = {};   // eco, transcricao e resposta (UTF-8, como veio)
     char codigo[TAMANHO_CODIGO_ERRO] = {};  // erro (cortado se for maior)
 };
 
@@ -76,6 +82,8 @@ size_t construirAudioInicio(char* destino, size_t tamanho, int32_t pedido);
 size_t construirAudioFim(char* destino, size_t tamanho, int32_t pedido,
                          MotivoFim motivo = MotivoFim::Nenhum);
 size_t construirAudioCancelar(char* destino, size_t tamanho, int32_t pedido);
+// Reinício da conversa (secção 9.1, RF-DIS-11). `id` é opcional (SEM_ID: sem campo).
+size_t construirConversaReiniciar(char* destino, size_t tamanho, int32_t id = SEM_ID);
 
 // A biblioteca WebSocket não entrega o código de fecho, mas a ponte envia sempre
 // `erro` antes de fechar com 4001 ou 4002 (secção 7). Devolve o fecho que esse

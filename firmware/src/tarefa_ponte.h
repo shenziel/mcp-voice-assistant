@@ -1,6 +1,7 @@
-// Ligação WebSocket à ponte e pedidos de áudio (docs/PROTOCOLO.md v2; RF-PON-01,
-// RF-CFG-01, RF-CFG-02, RF-CFG-04, RF-ERR-02, RF-DIS-01 a RF-DIS-05, RF-DIS-07,
-// RF-ERR-03). Única tarefa que usa o cliente WebSocket e o mDNS.
+// Ligação WebSocket à ponte, pedidos de áudio, resposta e conversa
+// (docs/PROTOCOLO.md v3; RF-PON-01, RF-CFG-01, RF-CFG-02, RF-CFG-04, RF-ERR-02,
+// RF-DIS-01 a RF-DIS-05, RF-DIS-07, RF-DIS-08, RF-DIS-11, RF-ERR-03, RF-ERR-04,
+// RF-ERR-08). Única tarefa que usa o cliente WebSocket e o mDNS.
 #pragma once
 
 #include "mensagens.h"

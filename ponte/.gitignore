@@ -14,3 +14,6 @@ vozes/
 
 # Pasta partilhada com o contentor (entrada/saída da CLI em Docker)
 trabalho/
+
+# Log de pedidos (RF-PON-11): o que foi dito em casa; nunca no repositório
+registos/

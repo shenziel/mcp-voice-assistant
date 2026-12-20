@@ -21,7 +21,7 @@ static const char TOKEN[] = "0123456789abcdef0123456789abcdef0123456789abcdef012
 void test_ola_com_os_campos_exatos() {
     char buf[256];
     const size_t n = logica::construirOla(buf, sizeof(buf), TOKEN, "m5s3-a1b2c3", "0.3.0");
-    const std::string esperado = std::string("{\"tipo\":\"ola\",\"versao\":2,\"token\":\"") + TOKEN +
+    const std::string esperado = std::string("{\"tipo\":\"ola\",\"versao\":3,\"token\":\"") + TOKEN +
                                  "\",\"dispositivo\":\"m5s3-a1b2c3\",\"firmware\":\"0.3.0\"}";
     TEST_ASSERT_EQUAL_STRING(esperado.c_str(), buf);
     TEST_ASSERT_EQUAL_size_t(esperado.size(), n);
@@ -30,7 +30,7 @@ void test_ola_com_os_campos_exatos() {
 void test_ola_sem_firmware_e_sem_espaco() {
     char buf[256];
     logica::construirOla(buf, sizeof(buf), "t", "m5s3-000000", nullptr);
-    TEST_ASSERT_EQUAL_STRING("{\"tipo\":\"ola\",\"versao\":2,\"token\":\"t\",\"dispositivo\":\"m5s3-000000\"}",
+    TEST_ASSERT_EQUAL_STRING("{\"tipo\":\"ola\",\"versao\":3,\"token\":\"t\",\"dispositivo\":\"m5s3-000000\"}",
                              buf);
     char pequeno[20];
     TEST_ASSERT_EQUAL_size_t(0, logica::construirOla(pequeno, sizeof(pequeno), TOKEN, "m5s3-a1b2c3", nullptr));
@@ -59,9 +59,9 @@ void test_eco_recusa_texto_vazio_ou_longo() {
 }
 
 void test_interpreta_mensagens_da_ponte() {
-    MensagemPonte m = ler("{\"tipo\":\"bem_vindo\",\"versao\":2,\"ponte\":\"0.3.0\"}");
+    MensagemPonte m = ler("{\"tipo\":\"bem_vindo\",\"versao\":3,\"ponte\":\"0.4.0\"}");
     confirmar(TipoMensagem::BemVindo, m);
-    TEST_ASSERT_EQUAL_INT32(2, m.versao);
+    TEST_ASSERT_EQUAL_INT32(3, m.versao);
 
     m = ler("{\"tipo\":\"pong\",\"id\":4}");
     confirmar(TipoMensagem::Pong, m);
@@ -81,7 +81,8 @@ void test_interpreta_mensagens_da_ponte() {
 void test_aceita_campos_extra_e_tipo_desconhecido() {
     MensagemPonte m = ler("{\"novo\":[1,2],\"tipo\":\"pong\",\"outro\":{\"a\":true}}");
     confirmar(TipoMensagem::Pong, m);
-    confirmar(TipoMensagem::Desconhecida, ler("{\"tipo\":\"resposta\",\"texto\":\"x\"}"));
+    // Um tipo de uma versão futura (na v3, `resposta` já é conhecida).
+    confirmar(TipoMensagem::Desconhecida, ler("{\"tipo\":\"tipo_futuro\",\"texto\":\"x\"}"));
 }
 
 void test_rejeita_mensagens_invalidas() {
@@ -201,6 +202,72 @@ void test_rejeita_mensagens_de_pedido_invalidas() {
     confirmar(TipoMensagem::Desconhecida, ler("{\"tipo\":\"estado\",\"pedido\":1,\"estado\":\"a_pensar\"}"));
 }
 
+// Versão 3 (secção 9; RF-DIS-08, RF-DIS-11, RF-ERR-04, RF-ERR-08).
+void test_ola_leva_a_versao_3() {
+    TEST_ASSERT_EQUAL_INT32(3, logica::VERSAO_PROTOCOLO);
+}
+
+void test_interpreta_resposta() {
+    MensagemPonte m = ler("{\"tipo\":\"resposta\",\"pedido\":12,\"texto\":\"S\xc3\xa3o 10 e meia.\"}");
+    confirmar(TipoMensagem::Resposta, m);
+    TEST_ASSERT_EQUAL_INT32(12, m.pedido);
+    TEST_ASSERT_EQUAL_STRING("S\xc3\xa3o 10 e meia.", m.texto);  // UTF-8 como veio
+
+    // 2000 bytes cabem (a ponte corta a esse limite); 2001 já não.
+    const std::string max = "{\"tipo\":\"resposta\",\"pedido\":1,\"texto\":\"" + std::string(2000, 'a') + "\"}";
+    m = ler(max.c_str());
+    confirmar(TipoMensagem::Resposta, m);
+    TEST_ASSERT_EQUAL_size_t(2000, strlen(m.texto));
+    const std::string longo = "{\"tipo\":\"resposta\",\"pedido\":1,\"texto\":\"" + std::string(2001, 'a') + "\"}";
+    confirmar(TipoMensagem::Invalida, ler(longo.c_str()));
+
+    // 2000 bytes de "ã" (1000 caracteres de 2 bytes) também cabem.
+    std::string acentos;
+    for (int i = 0; i < 1000; ++i) {
+        acentos += "\xc3\xa3";
+    }
+    m = ler(("{\"tipo\":\"resposta\",\"pedido\":1,\"texto\":\"" + acentos + "\"}").c_str());
+    confirmar(TipoMensagem::Resposta, m);
+    TEST_ASSERT_EQUAL_size_t(2000, strlen(m.texto));
+
+    confirmar(TipoMensagem::Invalida, ler("{\"tipo\":\"resposta\",\"texto\":\"x\"}"));             // sem pedido
+    confirmar(TipoMensagem::Invalida, ler("{\"tipo\":\"resposta\",\"pedido\":0,\"texto\":\"x\"}"));
+    confirmar(TipoMensagem::Invalida, ler("{\"tipo\":\"resposta\",\"pedido\":1,\"texto\":\"\"}"));  // vazia
+    confirmar(TipoMensagem::Invalida, ler("{\"tipo\":\"resposta\",\"pedido\":1}"));
+    confirmar(TipoMensagem::Invalida, ler("{\"tipo\":\"resposta\",\"pedido\":1,\"texto\":3}"));
+}
+
+void test_interpreta_conversa_reiniciada_e_erros_novos() {
+    MensagemPonte m = ler("{\"tipo\":\"conversa_reiniciada\",\"id\":5}");
+    confirmar(TipoMensagem::ConversaReiniciada, m);
+    TEST_ASSERT_EQUAL_INT32(5, m.id);
+    m = ler("{\"tipo\":\"conversa_reiniciada\"}");
+    confirmar(TipoMensagem::ConversaReiniciada, m);
+    TEST_ASSERT_EQUAL_INT32(logica::SEM_ID, m.id);
+
+    m = ler("{\"tipo\":\"erro\",\"pedido\":12,\"codigo\":\"opencode_tempo_esgotado\"}");
+    confirmar(TipoMensagem::Erro, m);
+    TEST_ASSERT_EQUAL_STRING("opencode_tempo_esgotado", m.codigo);
+    m = ler("{\"tipo\":\"erro\",\"pedido\":12,\"codigo\":\"opencode_falhou\",\"mensagem\":\"x\"}");
+    TEST_ASSERT_EQUAL_STRING("opencode_falhou", m.codigo);
+
+    // `ocupado` em resposta a conversa_reiniciar: com o `id` e sem `pedido` (secção 5).
+    m = ler("{\"tipo\":\"erro\",\"codigo\":\"ocupado\",\"id\":5}");
+    confirmar(TipoMensagem::Erro, m);
+    TEST_ASSERT_EQUAL_INT32(5, m.id);
+    TEST_ASSERT_EQUAL_INT32(logica::SEM_PEDIDO, m.pedido);
+}
+
+void test_constroi_conversa_reiniciar() {
+    char buf[64];
+    TEST_ASSERT_NOT_EQUAL(0, logica::construirConversaReiniciar(buf, sizeof(buf), 5));
+    TEST_ASSERT_EQUAL_STRING("{\"tipo\":\"conversa_reiniciar\",\"id\":5}", buf);
+    logica::construirConversaReiniciar(buf, sizeof(buf));
+    TEST_ASSERT_EQUAL_STRING("{\"tipo\":\"conversa_reiniciar\"}", buf);
+    char pequeno[20];
+    TEST_ASSERT_EQUAL_size_t(0, logica::construirConversaReiniciar(pequeno, sizeof(pequeno), 5));
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_ola_com_os_campos_exatos);
@@ -218,5 +285,9 @@ int main() {
     RUN_TEST(test_interpreta_estado_transcricao_e_erro_de_pedido);
     RUN_TEST(test_transcricao_com_1024_bytes_cabe);
     RUN_TEST(test_rejeita_mensagens_de_pedido_invalidas);
+    RUN_TEST(test_ola_leva_a_versao_3);
+    RUN_TEST(test_interpreta_resposta);
+    RUN_TEST(test_interpreta_conversa_reiniciada_e_erros_novos);
+    RUN_TEST(test_constroi_conversa_reiniciar);
     return UNITY_END();
 }
